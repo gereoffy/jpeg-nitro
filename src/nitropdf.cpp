@@ -360,6 +360,7 @@ struct CS;
 struct Img {
     plutovg_surface_t *s = nullptr;
     std::unique_ptr<nd::Mips> mips;   // (made once decoded: finish())
+    bool ownMask = false;   // (it has a soft mask of its own, /SMask or SMaskInData: the graphics state's is not applied to it)
     void finish() { mips = std::make_unique<nd::Mips>(s); }
     ~Img() {
         mips.reset();
@@ -1430,6 +1431,7 @@ std::shared_ptr<Img> decodeImage(nitropdf &P, ImageSource &src, Val res, uint32_
         }
     } else if (src.filter == "JPXDecode") {
         img->s = jpxSurface(P, src, cs);
+        img->ownMask = img->s && toInt(key(P.doc, src.dict, "SMaskInData", nullptr).num(0)) != 0;
         if (!img->s) {   // (damaged or unsupported JPEG 2000: a light grey area)
             img->s = newSurface(1, 1);
             if (img->s) *(uint32_t *)plutovg_surface_get_data(img->s) = 0xffe0e0e0;
@@ -1530,6 +1532,7 @@ std::shared_ptr<Img> decodeImage(nitropdf &P, ImageSource &src, Val res, uint32_
     if (smask.t == pp::REF) {
         ImageSource ms;
         haveAlpha = imageSource(P, smask, ms) && maskSamples(P, ms, false, alpha);
+        img->ownMask = true;
         auto m = nums(doc, ms.dict.t == pp::DICT ? ms.dict.get("Matte") : Val());
         if (haveAlpha && cs && (int)m.size() == cs->n && cs->n <= 4) {
             float rgb[3];
@@ -3132,6 +3135,9 @@ struct Interp {
             if (l.x0 >= it.box.x0 - 1 && l.y0 >= it.box.y0 - 1 && l.x1 <= it.box.x1 + 1 && l.y1 <= it.box.y1 + 1) out->pop_back();
         }
         emit(std::move(it));
+        // (An image's own soft mask replaces the one set in the graphics state, ISO 32000-1 table 89: a drop
+        // shadow of InDesign's is such an image, painted with a soft mask set that is for other things.)
+        if (img->ownMask) out->back().smask.reset();
     }
 
     void doXObject(Val res, Val name, int depth) {
