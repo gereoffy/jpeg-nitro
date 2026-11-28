@@ -4239,10 +4239,16 @@ void drawItems(nitropdf &P, const Item *first, const Item *last, const std::vect
                 // A side of 64 pixels or more outwards, to every pixel it reaches into (by more than a
                 // twentieth): rounded to the nearest, a picture ending a third of a pixel short of the
                 // page's edge left a white line there. A shorter side to the nearest pixels: a letter
-                // drawn as a small picture (a bitmap font's) is not to grow bolder by a pixel.
+                // drawn as a small picture (a bitmap font's) is not to grow bolder by a pixel. A side
+                // thinner than a pixel whose edges round to the same one: the pixel its middle is in, not
+                // nothing, as a line is never thinner than a pixel (a table's rule written as a stencil
+                // mask of 1 x 1 stretched to the rule's size, dvips's, was there at one size and not at
+                // another). Pieces of a strip thinner than a pixel then lie over each other, the later
+                // one on top, as in Acrobat, PDFium and MuPDF.
                 auto fit = [](float a, float b, float *lo, float *hi) {
                     float l = roundf(std::min(a, b)), h = roundf(std::max(a, b));
                     if (fabsf(b - a) >= 64) l = floorf(std::min(a, b) + 0.05f), h = ceilf(std::max(a, b) - 0.05f);
+                    if (h == l && a != b) l = floorf((a + b) / 2), h = l + 1;
                     *lo = a <= b ? l : h, *hi = a <= b ? h : l;
                 };
                 float x0, y0, x1, y1;
