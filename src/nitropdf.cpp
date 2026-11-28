@@ -1960,7 +1960,7 @@ const Font::Glyph &glyphOf(Font &f, uint32_t key, int gid, uint32_t unicode, flo
     if (it != f.glyphs.end()) return it->second;
     std::shared_ptr<PathRef> out;
     float advance = 0;
-    if (f.face && gid > 0 && !FT_Load_Glyph(f.face, (FT_UInt)gid, FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP) &&
+    if (f.face && gid >= 0 && !FT_Load_Glyph(f.face, (FT_UInt)gid, FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP) &&
         f.face->glyph->format == FT_GLYPH_FORMAT_OUTLINE) {
         plutovg_path_t *p = plutovg_path_create();
         nft::outlinePath(&f.face->glyph->outline, p, 1 / 64.f);   // (26.6 at 1000 pixels to the em: glyph units)
@@ -2372,7 +2372,10 @@ struct Interp {
                         cid = r.cid + (code - r.lo);
                         break;
                     }
-                gid = f->face ? (int)(f->cidIdentity ? cid : cid < f->cidToGid.size() ? f->cidToGid[cid] : 0) : -1;
+                // (CID 0 of a font without a CIDToGIDMap is its glyph 0, and drawn: a subset may have a
+                // character of the text there, as Oracle's reports put the first one used, a bank
+                // statement's "1". A CID the map gives no glyph has none.)
+                gid = !f->face ? -1 : f->cidIdentity ? (int)cid : cid < f->cidToGid.size() && f->cidToGid[cid] ? (int)f->cidToGid[cid] : -1;
                 auto u = f->toUnicode.find(code);
                 uni = u != f->toUnicode.end() ? u->second : 0;
                 auto cw = f->cidWidths.find(cid);
