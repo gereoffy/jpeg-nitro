@@ -1,0 +1,140 @@
+PARKED PATCH - an experiment, not applied, not in the sources.
+For src/nitropdf.cpp (drawItems), made on 2026-11-28 against c21a99b (3701e5b plus the two fixes that followed
+it: an image's incomplete last row, an image's own soft mask): the line numbers are of that source.
+
+Why it was made
+---------------
+A photo cut into strips, each strip drawn inside a clip rectangle of its own that is a hair off the strip
+(Estap_Soholine_datasheet.pdf page 1: the clip 0.003 pt lower and 0.14 pt narrower than its picture). The picture
+reaches out of its clip, so the clip is applied, and a rectangle clip's edge is antialiased: one strip's clip covers
+a part of a pixel row, the next one's the rest, and the white page shows between them (seams of 33..128 of 255 at
+1024 pixels). CoreGraphics draws the same seams; PDFium and MuPDF put a rectangle clip's edges on whole pixels and
+have none. The pictures' own edges are on whole pixels already (fit).
+
+What it does
+------------
+For an upright picture under upright rectangle clips: where the clip's edge is no more than half a pixel inside the
+picture's own edge, the picture's whole pixels are drawn there; an edge the clip really cuts stays where the clip has
+it; the picture's part is filled directly and the rectangle clips are left out of the canvas's clip.
+
+What was measured (18 447 pages of the samples, 500 pixel pictures against the other five renderers)
+-------------------------------------------------------------------------------------------------
+First try, every edge of the clip rounded to the nearest pixel: 2400 pages change (each cropped picture's edge
+row); thin line measure: "extra" (seams) 98 -> 68 pages, but "missing" 198 -> 214, worse on 45: a screenshot's
+outermost row or a thin rule, drawn faintly by the clip's coverage before, was gone. Dropped.
+This patch: 2127 pages change (2048 at 1024 pixels). "extra" 98 -> 71 pages (length 15334 -> 11050; better on 34,
+worse on 2: the seams of Estap, AC-C5_01_2012_HU p158, 16696, TL-SG3216_V1_CLI, duravit p3, NETLOCK p3 are gone);
+"missing" 202 -> 186 pages (better on 38, worse on 29; the five worst of those looked at were a light column or a
+dark line at a picture's edge that PDFium and MuPDF do not have either). Area measure (toward.sh): 23 closer, 31
+further, 2073 the same.
+
+Why it is not used
+------------------
+- A picture grows by a pixel row where its edge was rounded outwards (a side of 64 pixels or more) and the clip had
+  cut that row to a part: indesign-bm-Color-DeviceN-ICCBased4 page 2, the screenshot's top row 16 % covered before,
+  now a full dark row; PDFium has it faint, the others not at all.
+- Pictures thinner than a pixel under such clips (a CAD drawing's hatching, E-4_Homlokzatok.pdf page 1) change
+  tone over whole areas: each was weighted by its clip's coverage, now it is a whole pixel or none.
+- Rounding the clip's edge instead (as PDFium does) needs an exception for an edge that is the picture's own, or
+  two strips' edges can round apart and leave a white row: a rule on top of a rule.
+- 2000 pages change for seams seen on about 30.
+If it is taken up again: put every upright rectangle clip's edges on whole pixels for all items, as PDFium and MuPDF
+do (that is also why a thin filled rectangle under thin clips is lighter in nitro), and decide the thin rows' case
+separately; measure with lines_all.sh (ONLY= the changed pages) and toward.sh as above.
+
+To apply: git apply patches/parked/nitropdf-picture-rect-clips.patch
+
+--- a/src/nitropdf.cpp
++++ b/src/nitropdf.cpp
+@@ -4139,6 +4139,51 @@
+         }
+         // (a stroke within a pixel of a rectangle clip left out: drawn at least a pixel wide, it may reach out)
+         int clip = it.kind == Item::STROKE && it.clipOwn != it.clip && it.clipGap * scale < 1 ? it.clipOwn : it.clip;
++        plutovg_matrix_t m;
++        plutovg_matrix_multiply(&m, &it.m, &view);
++        float cut[4];   // (an upright picture under rectangle clips: what shows of it, in the picture's pixels)
++        bool cutSet = false;
++        if (it.kind == Item::IMAGE && fabsf(m.b) < 1e-6f && fabsf(m.c) < 1e-6f) {
++            int iw = plutovg_surface_get_width(it.img->s), ih = plutovg_surface_get_height(it.img->s);
++            // upright: its edges on whole pixels, so that the strips a picture is cut into (a printer
++            // driver's rows of one pixel) meet without the background showing between their edges.
++            // A side of 64 pixels or more outwards, to every pixel it reaches into (by more than a
++            // twentieth): rounded to the nearest, a picture ending a third of a pixel short of the
++            // page's edge left a white line there. A shorter side to the nearest pixels: a letter
++            // drawn as a small picture (a bitmap font's) is not to grow bolder by a pixel.
++            auto fit = [](float a, float b, float *lo, float *hi) {
++                float l = roundf(std::min(a, b)), h = roundf(std::max(a, b));
++                if (fabsf(b - a) >= 64) l = floorf(std::min(a, b) + 0.05f), h = ceilf(std::max(a, b) - 0.05f);
++                *lo = a <= b ? l : h, *hi = a <= b ? h : l;
++            };
++            float x0, y0, x1, y1, px0 = m.e, px1 = m.e + m.a * iw, py0 = m.f, py1 = m.f + m.d * ih;
++            fit(px0, px1, &x0, &x1), fit(py0, py1, &y0, &y1);
++            plutovg_matrix_init(&m, (x1 - x0) / iw, 0, 0, (y1 - y0) / ih, x0, y0);
++            // Under rectangle clips (it reaches out of them: clipBox): where the clip's edge is the picture's
++            // own, no more than half a pixel inside it, the picture's whole pixels are drawn there, and the
++            // clip is left out: its edge is antialiased, and of a photo cut into strips, each in a clip a hair
++            // off its strip, the background showed between the strips, one clip covering a part of the
++            // pixel row and the next the rest. An edge the clip really cuts stays where the clip has it.
++            if (clip >= 0 && clips[clip].rect && view.b == 0 && view.c == 0 && x0 != x1 && y0 != y1) {
++                const nd::Box &b = clips[clip].box;
++                float ax = b.x0 * view.a + view.e, bx = b.x1 * view.a + view.e, ay = b.y0 * view.d + view.f, by = b.y1 * view.d + view.f;
++                float cl[4] = {std::min(ax, bx), std::min(ay, by), std::max(ax, bx), std::max(ay, by)};
++                float pe[4] = {std::min(px0, px1), std::min(py0, py1), std::max(px0, px1), std::max(py0, py1)};
++                float e[4] = {std::min(x0, x1), std::min(y0, y1), std::max(x0, x1), std::max(y0, y1)};
++                bool own = false;
++                for (int i = 0; i < 4; i++) {
++                    float in = i < 2 ? cl[i] - pe[i] : pe[i] - cl[i];   // (how far inside the picture the clip's edge is)
++                    if (in > 0.5f) e[i] = cl[i];
++                    else if (in > 0) own = true;
++                }
++                if (own && e[2] > e[0] && e[3] > e[1]) {
++                    float u0 = (e[0] - m.e) / m.a, u1 = (e[2] - m.e) / m.a, v0 = (e[1] - m.f) / m.d, v1 = (e[3] - m.f) / m.d;
++                    cut[0] = std::min(u0, u1), cut[1] = std::min(v0, v1), cut[2] = fabsf(u1 - u0), cut[3] = fabsf(v1 - v0);
++                    cutSet = true;
++                    while (clip >= 0 && clips[clip].rect) clip = clips[clip].parent;
++                }
++            }
++        }
+         if (clip != curClip) {   // (the clip chain, from its outermost)
+             plutovg_canvas_restore(c);
+             plutovg_canvas_save(c);
+@@ -4154,8 +4199,6 @@
+             }
+             curClip = clip;
+         }
+-        plutovg_matrix_t m;
+-        plutovg_matrix_multiply(&m, &it.m, &view);
+         plutovg_canvas_set_matrix(c, &m);
+         if (it.kind == Item::FILL && it.shade && it.shade->mesh) {
+             meshFill(c, it, m, view);
+@@ -4213,28 +4256,12 @@
+             if (it.knock) plutovg_canvas_set_operator(c, PLUTOVG_OPERATOR_SRC_OVER);
+         } else {   // (in the picture's pixels; much smaller: one of its halved copies)
+             int iw = plutovg_surface_get_width(it.img->s), ih = plutovg_surface_get_height(it.img->s), f = 1;
+-            if (fabsf(m.b) < 1e-6f && fabsf(m.c) < 1e-6f) {
+-                // upright: its edges on whole pixels, so that the strips a picture is cut into (a printer
+-                // driver's rows of one pixel) meet without the background showing between their edges.
+-                // A side of 64 pixels or more outwards, to every pixel it reaches into (by more than a
+-                // twentieth): rounded to the nearest, a picture ending a third of a pixel short of the
+-                // page's edge left a white line there. A shorter side to the nearest pixels: a letter
+-                // drawn as a small picture (a bitmap font's) is not to grow bolder by a pixel.
+-                auto fit = [](float a, float b, float *lo, float *hi) {
+-                    float l = roundf(std::min(a, b)), h = roundf(std::max(a, b));
+-                    if (fabsf(b - a) >= 64) l = floorf(std::min(a, b) + 0.05f), h = ceilf(std::max(a, b) - 0.05f);
+-                    *lo = a <= b ? l : h, *hi = a <= b ? h : l;
+-                };
+-                float x0, y0, x1, y1;
+-                fit(m.e, m.e + m.a * iw, &x0, &x1), fit(m.f, m.f + m.d * ih, &y0, &y1);
+-                plutovg_matrix_init(&m, (x1 - x0) / iw, 0, 0, (y1 - y0) / ih, x0, y0);
+-                plutovg_canvas_set_matrix(c, &m);
+-            }
+             plutovg_surface_t *s = it.img->mips->forScale(sqrtf(fabsf(m.a * m.d - m.b * m.c)), &f);
+             plutovg_matrix_t tm;
+             plutovg_matrix_init_scale(&tm, (float)f, (float)f);
+             plutovg_canvas_set_texture(c, s, PLUTOVG_TEXTURE_TYPE_PLAIN, it.alpha, &tm);
+-            plutovg_canvas_fill_rect(c, 0, 0, (float)iw, (float)ih);
++            if (cutSet) plutovg_canvas_fill_rect(c, cut[0], cut[1], cut[2], cut[3]);
++            else plutovg_canvas_fill_rect(c, 0, 0, (float)iw, (float)ih);
+             plutovg_surface_destroy(s);
+         }
+     }
