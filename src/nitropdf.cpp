@@ -380,6 +380,7 @@ struct Clip {
     plutovg_matrix_t m;
     bool evenOdd;
     bool rect;     // an upright rectangle: its box (what is wholly inside it, it does not clip)
+    bool rects;    // it and every clip it is in: the box is all they leave
     nd::Box box;   // in the page's coordinates, the parents' too
 };
 
@@ -2157,25 +2158,29 @@ struct Interp {
         }
     }
 
-    // The current path is an upright rectangle under m, b its extents.
-    bool uprightRect(const plutovg_matrix_t &m, const nd::Box &b) {
+    // The current path is an upright rectangle under m, b its extents (whole: all four of its corners are in it,
+    // not a line there and back). A move at its end, back to a corner, is nothing (macOS's print-to-PDF writes every
+    // rectangle "m l l l h m").
+    bool uprightRect(const plutovg_matrix_t &m, const nd::Box &b, bool whole = false) {
         bool upright = fabsf(m.b) < 1e-6f && fabsf(m.c) < 1e-6f, turned = fabsf(m.a) < 1e-6f && fabsf(m.d) < 1e-6f;
         if (!upright && !turned) return false;
         const plutovg_path_element_t *e;
-        int n = plutovg_path_get_elements(path, &e), moves = 0, lines = 0;
+        int n = plutovg_path_get_elements(path, &e), moves = 0, lines = 0, corners = 0;
         float px = 0, py = 0, eps = 0.01f;
         for (int i = 0; i < n; i += e[i].header.length) {
             plutovg_path_command_t cmd = e[i].header.command;
-            if (cmd == PLUTOVG_PATH_COMMAND_CUBIC_TO || (cmd == PLUTOVG_PATH_COMMAND_MOVE_TO && ++moves > 1)) return false;
+            if (cmd == PLUTOVG_PATH_COMMAND_CUBIC_TO) return false;
+            if (cmd == PLUTOVG_PATH_COMMAND_MOVE_TO && ++moves > 1 && i + e[i].header.length < n) return false;
             if (cmd == PLUTOVG_PATH_COMMAND_CLOSE) continue;
             const plutovg_point_t &q = e[i + 1].point;
             float x = m.a * q.x + m.c * q.y + m.e, y = m.b * q.x + m.d * q.y + m.f;
             bool cx = fabsf(x - b.x0) < eps || fabsf(x - b.x1) < eps, cy = fabsf(y - b.y0) < eps || fabsf(y - b.y1) < eps;
             if (!cx || !cy) return false;   // (every point a corner, every edge along one axis)
+            corners |= 1 << ((fabsf(x - b.x1) < eps) + 2 * (fabsf(y - b.y1) < eps));
             if (cmd == PLUTOVG_PATH_COMMAND_LINE_TO && ++lines && fabsf(x - px) >= eps && fabsf(y - py) >= eps) return false;
             px = x, py = y;
         }
-        return lines >= 3 && lines <= 4;
+        return lines >= 3 && lines <= 4 && (!whole || corners == 15);
     }
 
     // The clip of the current path: none if it cuts nothing, the same one if it is there already (a
@@ -2208,6 +2213,7 @@ struct Interp {
         c.m = m;
         c.evenOdd = evenOdd;
         c.rect = rect;
+        c.rects = rect && (gs.clip < 0 || pg.clips[gs.clip].rects);
         c.box = b;
         if (gs.clip >= 0) {
             const nd::Box &p = pg.clips[gs.clip].box;
@@ -2277,10 +2283,24 @@ struct Interp {
                     it.tile = gs.fillTile;
                     mul(it.shadeM, gs.fillShadeM, inv);
                 }
+                // A rectangle of one colour under rectangle clips alone: what they leave of it is drawn, with no clip. A
+                // clip's edge and the fill's in the same pixel each took their share of it, a part of a part: a table's
+                // rule a third of a pixel high under a clip of its own height (macOS's print-to-PDF) came out a ninth as
+                // dark. (Not one the clips leave no area of, its edge on the clip's: that stays the faint line it was.)
+                bool cut = !gs.fillPattern && gs.clip >= 0 && pg.clips[gs.clip].rects && uprightRect(m, it.box, true);
                 if (clipBox(it.box, it.clip)) {
-                    shared = std::make_shared<PathRef>(plutovg_path_reference(path));
-                    it.path = shared;
-                    emit(std::move(it));
+                    if (cut && it.clip >= 0 && it.box.x1 > it.box.x0 && it.box.y1 > it.box.y0) {
+                        plutovg_path_t *r = plutovg_path_create();
+                        plutovg_path_add_rect(r, it.box.x0, it.box.y0, it.box.x1 - it.box.x0, it.box.y1 - it.box.y0);
+                        it.path = std::make_shared<PathRef>(r);
+                        plutovg_matrix_init_identity(&it.m);
+                        it.clip = -1;
+                        emit(std::move(it));
+                    } else {
+                        shared = std::make_shared<PathRef>(plutovg_path_reference(path));
+                        it.path = shared;
+                        emit(std::move(it));
+                    }
                 }
             }
             if (stroke && !gs.strokeNone) strokeItem(m, shared);
