@@ -973,10 +973,16 @@ bool unpack(const uint8_t *d, size_t len, int W, int H, int n, int bpc, int step
     out.v.assign((size_t)out.w * out.h * n, 0);
     if (keepRaw) out.raw.assign(out.v.size(), 0);
     int maxv = (1 << std::min(bpc, 16)) - 1;
+    std::vector<uint8_t> part;
     for (int y = 0; y < out.h; y++) {
         size_t sy = (size_t)y * step;
-        if ((sy + 1) * rowBytes > len) break;   // (missing rows: left 0)
+        if (sy * rowBytes >= len) break;   // (missing rows: left 0)
         const uint8_t *row = d + sy * rowBytes;
+        if ((sy + 1) * rowBytes > len) {   // (a row the data ends in: what there is of it, the rest 0)
+            part.assign(rowBytes, 0);
+            memcpy(part.data(), row, len - sy * rowBytes);
+            row = part.data();
+        }
         uint8_t *o = &out.v[(size_t)y * out.w * n];
         for (int x = 0; x < out.w; x++) {
             size_t sx = (size_t)x * step;
@@ -988,8 +994,8 @@ bool unpack(const uint8_t *d, size_t len, int W, int H, int n, int bpc, int step
                 else s = (row[i * bpc / 8] >> (8 - bpc - (i * bpc) % 8)) & maxv;
                 if (average && step > 1 && !keepRaw) {
                     uint64_t sum = 0, cnt = 0;
-                    for (size_t yy = sy; yy < sy + step && yy < (size_t)H && (yy + 1) * rowBytes <= len; yy++) {
-                        const uint8_t *r2 = d + yy * rowBytes;
+                    for (size_t yy = sy; yy < sy + step && yy < (size_t)H && (yy == sy || (yy + 1) * rowBytes <= len); yy++) {
+                        const uint8_t *r2 = yy == sy ? row : d + yy * rowBytes;
                         for (size_t xx = sx; xx < sx + step && xx < (size_t)W; xx++, cnt++) {
                             size_t j = xx * n + c;
                             sum += bpc == 8 ? r2[j] : bpc == 16 ? (unsigned)r2[2 * j] << 8 | r2[2 * j + 1] : (r2[j * bpc / 8] >> (8 - bpc - (j * bpc) % 8)) & maxv;
