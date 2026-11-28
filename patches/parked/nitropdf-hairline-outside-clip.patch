@@ -1,0 +1,61 @@
+PARKED PATCH - an experiment, not applied, not in the sources.
+For src/nitropdf.cpp (strokeItem), made on 2026-11-28 against caaccac: the line numbers are of that source.
+
+Why it was made
+---------------
+A table's bottom rule written as a line of no width ("0 w") 0.1 pt under the clip of the table's frame (LibreOffice
+Writer: JOT ALS-XXx_docver_1.1.pdf page 4, the rule at y 54.9, the clip from y 55). nitro leaves the line out when the
+page's list is built: its box, of the width written, does not reach the clip. Yet a thin line is drawn a pixel wide,
+and so wide it would reach into the clip. PDFium and Poppler draw the whole line, MuPDF, Ghostscript and CoreGraphics
+a faint one.
+
+What it does
+------------
+A stroke whose box misses its clip is tried again half a pixel wider each way, the pixel being that of a page drawn
+512 pixels long (the viewer draws no page smaller than 1024); if it reaches the clip so, it is kept and drawn under
+the clip like any other.
+
+Measured (18 447 sample pages)
+------------------------------
+32 pages of 26 files change at 500 pixels, 24 of 19 at 1024. The example's rule appears, faint (253 -> 223 of 255 at
+500 pixels: a light grey line at a third of its strength). On the other pages 1 to 58 pixels change. On the changed
+pixels, closer to / further from: PDFium 18 / 7 pages of 28, CoreGraphics 16 / 8, Ghostscript 11 / 12, MuPDF 9 / 16,
+Poppler 9 / 15. Page measures (toward.sh, area and mean): no page closer, none further.
+
+Why it is not used
+------------------
+One page gains a faint line; on six a light line that lies just outside its clip now lightens the edge of a dark
+frame (premium-banking.pdf page 27: 47 -> 117 where PDFium, Poppler and Ghostscript have 0 to 50; also
+20151001_AH MinDig TV Extra bovites_final_pdf.pdf p1, 2097_PRO1_fogyasztasmero.pdf p21,
+Tajekoztato_a_lakas-mellekvizmerok... p15). The renderers that show the example's line whole do so because their
+rectangle clips take in whole pixels, which this does not give. Test: samples_pdf-test/52_hairline_outside_clip.pdf
+(gen.py; the four other renderers show its line, nitro does not).
+
+To apply: git apply patches/parked/nitropdf-hairline-outside-clip.patch
+
+--- a/src/nitropdf.cpp
++++ b/src/nitropdf.cpp
+@@ -2502,10 +2502,21 @@
+     }
+ 
+     void strokeItem(const plutovg_matrix_t &m, std::shared_ptr<PathRef> shared) {
+-        nd::Box b = box(path, m, std::max(gs.width, 0.f) / 2 * std::max(1.f, gs.join == 0 ? std::min(gs.miter, 4.f) : 1.f));
++        float margin = std::max(gs.width, 0.f) / 2 * std::max(1.f, gs.join == 0 ? std::min(gs.miter, 4.f) : 1.f);
++        nd::Box b = box(path, m, margin);
+         int clip = gs.clip;
+         float gap = 1e30f;
+-        if (!clipBox(b, clip, &gap)) return;
++        if (!clipBox(b, clip, &gap)) {
++            // Outside its clip, but a thin line is drawn a pixel wide and may reach in: kept if it does on a page drawn
++            // 512 pixels long or more (half a pixel each way there). A table's bottom rule of no width, 0.1 pt under
++            // its frame's clip (LibreOffice), was left out here, whatever the size.
++            float reach = std::max(pageW, pageH) / 1024 - std::max(gs.width, 0.f) / 2 * matrixScale(m);
++            if (gs.width < 0 || !(reach > 0 && reach < 1e20f)) return;
++            b = box(path, m, margin);
++            b.x0 -= reach, b.y0 -= reach, b.x1 += reach, b.y1 += reach;
++            clip = gs.clip, gap = 1e30f;
++            if (!clipBox(b, clip, &gap)) return;
++        }
+         int elements = plutovg_path_get_elements(path, nullptr);
+         plutovg_rect_t unused;
+         float length = gs.dash ? plutovg_path_extents(path, &unused, false) : 0;
