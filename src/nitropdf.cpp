@@ -441,6 +441,7 @@ struct Item {
     float span = 0;     // (merged strokes: their boxes' heights together, against MAX_MERGE_ROWS)
     bool text = false;  // (a glyph run's fill: merged with the next)
     bool knock = false; // (a stroke painted in place of what is under it in its group: fill-and-stroke's, see paint)
+    float rw = 0, rh = 0;   // (a fill of one colour that is an upright rectangle: its width and height, before a clip cut it)
     nd::Box box;
 };
 
@@ -2287,7 +2288,11 @@ struct Interp {
                 // clip's edge and the fill's in the same pixel each took their share of it, a part of a part: a table's
                 // rule a third of a pixel high under a clip of its own height (macOS's print-to-PDF) came out a ninth as
                 // dark. (Not one the clips leave no area of, its edge on the clip's: that stays the faint line it was.)
-                bool cut = !gs.fillPattern && gs.clip >= 0 && pg.clips[gs.clip].rects && uprightRect(m, it.box, true);
+                bool rect = !gs.fillPattern && uprightRect(m, it.box, true);
+                // (thinner than a pixel: see drawItems. Not in a pattern's cell: its thin rectangles are a hatch's lines,
+                // turned and scaled with the pattern on the page, and a tone where they are finer than the pixels.)
+                if (rect && !patDepth) it.rw = it.box.x1 - it.box.x0, it.rh = it.box.y1 - it.box.y0;
+                bool cut = rect && gs.clip >= 0 && pg.clips[gs.clip].rects;
                 if (clipBox(it.box, it.clip)) {
                     if (cut && it.clip >= 0 && it.box.x1 > it.box.x0 && it.box.y1 > it.box.y0) {
                         plutovg_path_t *r = plutovg_path_create();
@@ -4190,7 +4195,25 @@ void drawItems(nitropdf &P, const Item *first, const Item *last, const std::vect
             if (it.shade) shadePaint(c, *it.shade, it.alpha, it.shadeM);
             else nd::setRgb(c, it.rgb, it.alpha);
             plutovg_canvas_set_fill_rule(c, it.evenOdd ? PLUTOVG_FILL_RULE_EVEN_ODD : PLUTOVG_FILL_RULE_NON_ZERO);
-            plutovg_canvas_fill_path(c, it.path->p);
+            // An upright rectangle thinner than a pixel is a row or a column of whole pixels, the one its middle
+            // is in, as a stroke and a picture are never thinner than a pixel: Word writes a table's borders as
+            // rectangles 0.06 .. 0.48 pt high, and filled by its area such a rule was a few per cent of grey, a
+            // table without its grid. (Thin by itself: a wide one of which a clip leaves a sliver stays that.)
+            bool thinX = it.rw > 0 && it.rh > 0 && it.rw * fabsf(view.a) < 1, thinY = it.rw > 0 && it.rh > 0 && it.rh * fabsf(view.d) < 1;
+            if ((thinX || thinY) && view.b == 0 && view.c == 0) {
+                plutovg_rect_t e;
+                plutovg_path_extents(it.path->p, &e, false);   // (cut by rectangle clips: what they left of it)
+                float ax, ay, bx, by;
+                plutovg_matrix_map(&m, e.x, e.y, &ax, &ay);
+                plutovg_matrix_map(&m, e.x + e.w, e.y + e.h, &bx, &by);
+                float x0 = std::min(ax, bx), x1 = std::max(ax, bx), y0 = std::min(ay, by), y1 = std::max(ay, by);
+                if (thinX) x0 = floorf((x0 + x1) / 2), x1 = x0 + 1;
+                if (thinY) y0 = floorf((y0 + y1) / 2), y1 = y0 + 1;
+                plutovg_matrix_t id;
+                plutovg_matrix_init_identity(&id);
+                plutovg_canvas_set_matrix(c, &id);
+                plutovg_canvas_fill_rect(c, x0, y0, x1 - x0, y1 - y0);
+            } else plutovg_canvas_fill_path(c, it.path->p);
         } else if (it.kind == Item::STROKE) {
             float k2 = sqrtf(fabsf(m.a * m.d - m.b * m.c));   // (device pixels per unit)
             float w = k2 > 0 ? std::max(it.width, 1 / k2) : it.width;
