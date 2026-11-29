@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "nitro-window.h"
 #include "nitro-image.h"
+#include "../nitro_help.h"
 
 #include <locale.h>
 
@@ -103,6 +104,16 @@ static void startup_cb(GApplication *application, gpointer user_data) {
 }
 
 int main(int argc, char **argv) {
+    // -h / --help: the help text of the other viewers, instead of GLib's three (--help, --help-all and
+    // --help-gapplication); those two stay as GLib's, they are not mentioned
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--") == 0) break;
+        if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+            nv_help(NV_HELP_GNOME, argv[0]);
+            return 0;
+        }
+    }
+
     g_set_application_name("NitroView");
 
     AdwApplication *application = adw_application_new(
