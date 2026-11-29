@@ -22,6 +22,7 @@
     <mediatype>image/jphc</mediatype>
     <mediatype>image/jxl</mediatype>
     <mediatype>application/dicom</mediatype>
+    <mediatype>image/vnd.zbrush.pcx</mediatype>
     <mediatype>image/heic</mediatype>
     <mediatype>image/heif</mediatype>
     <mediatype>image/avif</mediatype>

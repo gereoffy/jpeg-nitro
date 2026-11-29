@@ -30,6 +30,7 @@
 /bench/jpxbench
 /bench/jxldec
 /bench/jxlrobust
+/bench/pcxrobust
 /bench/cmykverify
 /bench/*.exe
 /examples/nitroconvert
@@ -57,3 +58,5 @@
 /NITROAI_REVIEW.md
 /NITROPDF.md
 /RELEASE.md
+/PDFRENDERS.md
+/PDFREVIEW.md

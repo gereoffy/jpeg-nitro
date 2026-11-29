@@ -10,6 +10,7 @@
 #include "nitrojpx.h"
 #include "nitrojxl.h"
 #include "nitrodicom.h"
+#include "nitropcx.h"
 #include "nitrotiff.h"
 #include "nitrowebp.h"
 #ifdef NV_DAV1D
@@ -29,7 +30,7 @@
 // file names
 
 const char *const nv_image_exts[] = {"jpg", "jpeg", "jpe", "jfif", "png", "heic", "heif", "avif", "webp", "tif", "tiff",
-                                     "gif", "bmp", "psd", "psb", "cr2", "nef", "nrw", "arw", "raf", "dng", "jp2", "j2k", "jpf", "jpx", "j2c", "jpc", "jph", "jhc", "jxl", "dcm", "dicom", "dic", NULL};
+                                     "gif", "bmp", "psd", "psb", "cr2", "nef", "nrw", "arw", "raf", "dng", "jp2", "j2k", "jpf", "jpx", "j2c", "jpc", "jph", "jhc", "jxl", "dcm", "dicom", "dic", "pcx", NULL};
 
 static int lower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 
@@ -276,6 +277,7 @@ const char *nv_mode_name(int mode) {
     case NV_MODE_NITROJPX: return "nitrojpx";
     case NV_MODE_NITRODICOM: return "nitrodicom";
     case NV_MODE_NITROJXL: return "nitrojxl";
+    case NV_MODE_NITROPCX: return "nitropcx";
     case NV_MODE_NITROAVIF: return "nitroavif";
     default: return NULL;
     }
@@ -333,6 +335,7 @@ int nv_decode(uint8_t *data, size_t *len, int raw_orientation, int raw_read, con
     img->orientation = 1;
     *buf = NULL;
     *cap = 0;
+    npcx_info pcx;   // a PCX (below)
     ndng_info di;   // a DNG: its raw image developed by nitrodng (else its largest preview below)
     if (!raw_read && !ndng_read_info(data, n, &di)) {
         if (di.width <= mt && di.height <= mt) {
@@ -624,6 +627,22 @@ int nv_decode(uint8_t *data, size_t *len, int raw_orientation, int raw_read, con
             img->error = "Unsupported JPEG XL (patches, splines, layers ...)";
         }
         njxl_info_free(&xi);
+    } else if (n >= 128 && data[0] == 0x0a && !npcx_read_info(data, n, &pcx)) {
+        // PCX: nitropcx (the run-length data walked once for where its bands of rows start, then they are decoded in parallel)
+        if (pcx.width > mt || pcx.height > mt) {
+            img->error = "Unsupported PCX (too large)";
+        } else {
+            b = bgra_buffer(dec, img, pcx.width, pcx.height, cap);
+            int r = b ? npcx_decode(data, n, &pcx, b, img->pitch[0], dec->threads) : -1;
+            if (r >= 0) {
+                img->damaged = r;   // (cut off: the rows it does not reach black)
+                img->mode = NV_MODE_NITROPCX;
+                *buf = b;
+                return 0;
+            }
+            GIVE_BACK(b);
+            img->error = "PCX decode failed";
+        }
     } else {
         ndcm_info ci;   // DICOM: nitrodicom (the frame asked for; grey shades by the exposure correction, as a DNG)
         if (!ndcm_read_info(data, n, &ci)) {
@@ -719,6 +738,12 @@ int nv_image_size_from_file(const char *path, double *w, double *h) {
     }
     if (!ok && !np_read_info(b, n, &pi)) {   // (an eXIf after the first MB: not seen here)
         *w = pi.width; *h = pi.height; o = pi.orientation; ok = 1;
+    }
+    if (!ok && n >= 128 && b[0] == 0x0a) {   // PCX (its header)
+        npcx_info pcx;
+        if (!npcx_read_info(b, n, &pcx)) {
+            *w = pcx.width; *h = pcx.height; ok = 1;
+        }
     }
     if (!ok) {   // DICOM (the header before its pixel data)
         ndcm_info ci;
