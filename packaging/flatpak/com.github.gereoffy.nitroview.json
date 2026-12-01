@@ -69,8 +69,17 @@
         },
         {
           "type": "archive",
-          "url": "https://github.com/gereoffy/libcdr/archive/8d58915cc36d5d660859986c7f186228eff7e89c.tar.gz",
-          "sha256": "f7bf69a4f021c0ebea3741a34c67e78cd0a1bf21199e2cd271688444f647d506",
+          "url": "https://github.com/LibreOffice/libcdr/archive/b5211a57af37dac59a04f6041822a07f4a7cf7d6.tar.gz",
+          "sha256": "243652ede879db2904c7a2d278715d2476d2e16c64808421d307ef789c0d171e",
+          "dest": "third_party/libcdr"
+        },
+        {
+          "type": "patch",
+          "paths": [
+            "../../patches/libcdr/0001-fountain-fill-matrix.patch",
+            "../../patches/libcdr/0002-cmyk-profile-extern-c.patch",
+            "../../patches/libcdr/0003-svg-decimal-point.patch"
+          ],
           "dest": "third_party/libcdr"
         },
         {

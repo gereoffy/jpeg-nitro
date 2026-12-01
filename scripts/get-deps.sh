@@ -5,7 +5,7 @@
 #   - nasm (needed to build libjpeg-turbo's SIMD code) and cmake (via pip), locally
 #   - stb_image.h and wuffs (only for the decoder comparison in bench/bench)
 #   - lunasvg (MIT, with its plutovg): SVG rendering in nitroview
-#   - libcdr (our fork with fixes, github.com/gereoffy/libcdr) + librevenge (MPL-2.0),
+#   - libcdr (LibreOffice's, with patches/libcdr/: our fixes not upstream yet) + librevenge (MPL-2.0),
 #     lcms2 (MIT) and the boost headers: CorelDRAW drawings in nitroview (sources only; the
 #     Makefile compiles them)
 #   - libvisio (our fork with fixes, github.com/gereoffy/libvisio, MPL-2.0) and libxml2 (MIT, its XML
@@ -38,7 +38,7 @@ TP=$PWD
 LJT_VER=3.1.2
 NASM_VER=3.02   # (3.01+: Mach-O objects with their platform, see macho-min.asm below)
 LUNASVG_COMMIT=4c7ed7ad6520bf17c574a3ba6c1d1ce7888a7fc0   # 2026-11-20, github.com/gereoffy/lunasvg (and in packaging/flatpak/*.json, with its sha256)
-LIBCDR_COMMIT=8d58915cc36d5d660859986c7f186228eff7e89c    # 2026-11-16, github.com/gereoffy/libcdr (and in packaging/flatpak/*.json)
+LIBCDR_COMMIT=b5211a57af37dac59a04f6041822a07f4a7cf7d6    # 2026-11-23, github.com/LibreOffice/libcdr + patches/libcdr/ (and in packaging/flatpak/*.json, with its sha256)
 LIBVISIO_COMMIT=7fd688eb9d984a699a08f89a012d919cb626530e  # 2026-11-04, github.com/gereoffy/libvisio (and in packaging/flatpak/*.json)
 PDFPARSE3_COMMIT=ba99ecda6fd36bf17dc16d35fcc640d2db7cab9e  # 2026-11-25, github.com/gereoffy/pdfparse3 (and in packaging/flatpak/*.json)
 LIBXML2_VER=2.13.8
@@ -72,16 +72,20 @@ if [ ! -f lunasvg/.stamp-$LUNASVG_COMMIT ]; then
   touch lunasvg/.stamp-$LUNASVG_COMMIT
 fi
 
-# CorelDRAW: libcdr from our fork (LibreOffice's libcdr with the fixes nitroview needs, one
-# commit each: github.com/gereoffy/libcdr), librevenge + patches/librevenge.patch (re-applied
-# when the patch changes), lcms2, and the boost headers (only boost/: libcdr and librevenge use
-# header-only parts)
-if [ ! -f libcdr/.stamp-$LIBCDR_COMMIT ]; then
+# CorelDRAW: LibreOffice's libcdr (it took the fixes nitroview needs from our fork,
+# github.com/gereoffy/libcdr, now archived) + patches/libcdr/ (the fixes not upstream yet, one
+# git format-patch file each, applied in order; re-applied when they change), librevenge +
+# patches/librevenge.patch (re-applied when the patch changes), lcms2, and the boost headers
+# (only boost/: libcdr and librevenge use header-only parts). No ICU: the Makefile compiles libcdr
+# without WITH_ICU, so its code pages go through iconv (MultiByteToWideChar on Windows).
+LIBCDR_STAMP=$LIBCDR_COMMIT-$(cat ../patches/libcdr/*.patch | cksum | cut -d' ' -f1)
+if [ ! -f libcdr/.stamp-$LIBCDR_STAMP ]; then
   rm -rf libcdr libcdr-$LIBCDR_COMMIT
-  curl -fsSL -o libcdr.tar.gz https://github.com/gereoffy/libcdr/archive/$LIBCDR_COMMIT.tar.gz
+  curl -fsSL -o libcdr.tar.gz https://github.com/LibreOffice/libcdr/archive/$LIBCDR_COMMIT.tar.gz
   tar xf libcdr.tar.gz && rm libcdr.tar.gz
+  (cd libcdr-$LIBCDR_COMMIT && for p in ../../patches/libcdr/*.patch; do patch -p1 -s < "$p"; done)
   mv libcdr-$LIBCDR_COMMIT libcdr
-  touch libcdr/.stamp-$LIBCDR_COMMIT
+  touch libcdr/.stamp-$LIBCDR_STAMP
 fi
 # PDF: pdfparse3's C++ object layer (the parser, its tests and its python original live there)
 if [ ! -f pdfparse3/.stamp-$PDFPARSE3_COMMIT ]; then

@@ -1,0 +1,84 @@
+From 24b1df440febf6e31c34551355786e0c8209eebd Mon Sep 17 00:00:00 2001
+From: A'rpi <arpi.git@interoot.hu>
+Date: Mon, 16 Nov 2026 19:12:11 +0100
+Subject: [PATCH 3/3] SVG text written with sprintf: '.' as the decimal point
+ in any locale
+
+Arrowheads' path data and a vector pattern's width, height and view box were written with
+sprintf, so a locale with a decimal comma made them unreadable SVG. The numbers in these strings
+now get a '.' whatever the locale is, as librevenge's double properties do.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ docs/cdr-format-notes.md        |  3 +++
+ src/lib/CDRContentCollector.cpp | 22 ++++++++++++++++++++--
+ 2 files changed, 23 insertions(+), 2 deletions(-)
+
+diff --git a/docs/cdr-format-notes.md b/docs/cdr-format-notes.md
+index 4e1d7e7..4a53cca 100644
+--- a/docs/cdr-format-notes.md
++++ b/docs/cdr-format-notes.md
+@@ -243,6 +243,9 @@ paragraph margins, its own `libcdr:` span properties), the renderer lays the tex
+ - Speed: bitmaps written into a plain buffer with each colour converted once, X6+ style strings
+   parsed once, path nodes moved instead of copied.
+ - `./configure --without-icu`: iconv (MultiByteToWideChar on Windows) instead of ICU.
++- Numbers that `sprintf` writes into SVG text (arrowheads' path data, a vector pattern's size and
++  view box) get a '.' as their decimal point whatever the locale's is (a ',' in many locales
++  broke them), as librevenge's own double properties have.
+ 
+ ## CorelDRAW 2 (`WL`) and 3
+ 
+diff --git a/src/lib/CDRContentCollector.cpp b/src/lib/CDRContentCollector.cpp
+index 012b953..6323f64 100644
+--- a/src/lib/CDRContentCollector.cpp
++++ b/src/lib/CDRContentCollector.cpp
+@@ -17,6 +17,7 @@
+ #include <string>
+ #include <utility>
+ 
++#include <locale.h>
+ #include <math.h>
+ #include <string.h>
+ #include <librevenge/librevenge.h>
+@@ -45,6 +46,23 @@ namespace libcdr
+ namespace
+ {
+ 
++// A text sprintf wrote numbers into, with '.' as their decimal point whatever the locale's is (it
++// goes into SVG; as librevenge's double properties do it). The text has no such character of its own.
++librevenge::RVNGString plainNumbers(const librevenge::RVNGString &text)
++{
++#ifndef __ANDROID__
++  const std::string point(localeconv()->decimal_point);
++#else
++  const std::string point(".");
++#endif
++  if (point.empty() || point == ".")
++    return text;
++  std::string s(text.cstr());
++  for (size_t at = 0; (at = s.find(point, at)) != std::string::npos; ++at)
++    s.replace(at, point.size(), ".");
++  return librevenge::RVNGString(s.c_str());
++}
++
+ // An arrowhead's outline as SVG path data in its own units, as its arrw record gives it (libcdr's
+ // own libcdr:marker-start / -end: draw:marker-*-path is transformed for ODF's drawing of markers)
+ librevenge::RVNGString markerPath(const libcdr::CDRPath &marker)
+@@ -66,7 +84,7 @@ librevenge::RVNGString markerPath(const libcdr::CDRPath &marker)
+       part.sprintf("%s%g %g", action.cstr(), e["svg:x"]->getDouble(), e["svg:y"]->getDouble());
+     else if (action == "Z")
+       part = "Z";
+-    out.append(part);
++    out.append(plainNumbers(part));
+   }
+   return out;
+ }
+@@ -271,7 +289,7 @@ librevenge::RVNGBinaryData tileSVG(const librevenge::RVNGBinaryData &svg, const
+   attributes.sprintf(" width=\"%.4fin\" height=\"%.4fin\" viewBox=\"%.4f %.4f %.4f %.4f\"", tile.getWidth(), tile.getHeight(),
+                      (tile.getMinX() - page.getMinX()) * 72.0, (page.getMinY() + page.getHeight() - tile.getMinY() - tile.getHeight()) * 72.0,
+                      tile.getWidth() * 72.0, tile.getHeight() * 72.0);
+-  tag += attributes.cstr();
++  tag += plainNumbers(attributes).cstr();
+   s.replace(start, end - start, tag);
+   return librevenge::RVNGBinaryData((const unsigned char *)s.data(), s.size());
+ }

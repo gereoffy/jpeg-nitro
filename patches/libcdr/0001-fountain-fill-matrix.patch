@@ -1,0 +1,444 @@
+From f0dac0e5a71614e29c8171ea61add44038904c0c Mon Sep 17 00:00:00 2001
+From: A'rpi <arpi.git@interoot.hu>
+Date: Wed, 4 Nov 2026 19:08:31 +0100
+Subject: [PATCH 1/3] Fountain fills: the angle in the object's box, CorelDRAW
+ X7's own matrix
+
+A fountain fill's angle (versions 6+) is taken in the object's bounding box stretched to a
+square, as a direction: (w cos a, h sin a) on a box of w x h, then turned with the object as
+before. CorelDRAW 9 draws a fill of 135 degrees on a balloon's narrow petals (0.16 x 0.79) all
+but vertical, as this gives; it went out as a plain angle, the petals' fills turned by 35 degrees.
+
+CorelDRAW X7's fills (which CorelDRAW 2024 writes in its version 15 files too) have a matrix of
+their own after the stops, in the object's box stretched to -0.5 .. 0.5: the centre's offset, the
+fill's own turn and skew. It goes out as libcdr:gradient-matrix-a .. -f, from the fill's space
+(linear across -0.5 .. 0.5 along x, radial and square to 0.5, conical round the centre from the
+left) to the page, and the angle is its lines' direction through the box (on an ellipse of
+2.35 x 0.70 a fill of 30 degrees changes its colours along 63 degrees, as CorelDRAW 2024 draws
+it). After the matrix: the spread (libcdr:gradient-spread repeat / reflect), the acceleration
+(libcdr:gradient-acceleration, -1 .. 1) and each stop's opacity (svg:stop-opacity) and midpoint
+(a stop of its own, the colours half mixed there). The matrix is taken only when the record
+holds it and it makes sense: CorelDRAW X5's records end after the stops, X6's hold something
+else there. Test drawings made in CorelDRAW 2024 (linear, radial, conical and square fills, with
+offsets, turned, skewed, on mirrored objects, with midpoints, transparent stops, repeated
+presets and accelerations) match it.
+
+The box is that of the path's curves in the object's own coordinates (elliptical arcs and Bezier
+segments followed, not their control points).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ docs/cdr-format-notes.md        |  34 ++++++
+ src/lib/CDRContentCollector.cpp | 190 +++++++++++++++++++++++++++-----
+ src/lib/CDRParser.cpp           |  52 +++++++++
+ src/lib/CDRTypes.h              |  14 ++-
+ 4 files changed, 262 insertions(+), 28 deletions(-)
+
+diff --git a/docs/cdr-format-notes.md b/docs/cdr-format-notes.md
+index a6af8c5..4e1d7e7 100644
+--- a/docs/cdr-format-notes.md
++++ b/docs/cdr-format-notes.md
+@@ -200,6 +200,40 @@ paragraph margins, its own `libcdr:` span properties), the renderer lays the tex
+   CorelDRAW draws it; it kept its proportions and left a strip of the tile empty.
+ - A fountain fill's angle is the page's in CorelDRAW 5 (-47.5 for a fill of 0 on an object turned
+   by it) and the object's own from version 6: it is turned (and mirrored) with the object.
++  It is taken in the object's box (its curves', in its own coordinates) stretched to a square,
++  as a direction: (w cos a, h sin a) on a box of w x h. CorelDRAW 9 draws a fill of 135 degrees on
++  a balloon's narrow petals (0.16 x 0.79) all but vertical, as this gives (89.7 and 90.3 degrees
++  on the two turned ones). Checked against CorelDRAW 9 only, the other versions assumed alike;
++  CorelDRAW 2024 writes these fields for older readers so (its version 15 copy of the balloons
++  has 168.6 degrees, which gives back 135), but opens old files with the angle as a plain one
++  (the petals turned by 35 degrees).
++- CorelDRAW X7's fountain fills (CorelDRAW 2024 writes them in its version 15 files too; not in
++  CorelDRAW X5's, whose records end after the stops, nor in X6's) have a matrix of their own after
++  the stops (3 bytes on: 7 doubles, the centre's offset x, y, then a, b, 0, c, d: x' = a x + b y,
++  y' = c x + d y), in the object's box stretched to -0.5 .. 0.5 (up positive): linear across
++  -0.5 .. 0.5 along x, radial a circle of 0.5 (an ellipse of the box), square a square of half
++  side 0.5, conical round the centre from the left, clockwise from the start colour. Turning and
++  skewing the fill (not the object) go there too; the angle, centre offset and edge pad of the
++  record are then what CorelDRAW writes for older readers (an edge pad of 13 for a fill of 30
++  degrees on a square: what makes the old fill as long). Its lines of one colour are stretched
++  with the box: on an ellipse of 2.35 x 0.70, CorelDRAW 2024 draws one of 30 degrees with its
++  colours changing at 63 degrees. Then 8 bytes, the spread (bit 1: repeated, bit 0 with it:
++  mirrored), 5 bytes, the acceleration (a double, -1 .. 1), a byte (1 with an acceleration)
++  and 5 bytes for each stop: 0, its
++  opacity, 0, 0, its midpoint to the next stop (a share of 100; the colours half mixed there,
++  as CorelDRAW 9's two colour midpoint; 0 and 100 too). Given as `libcdr:gradient-matrix-a` ..
++  `-f` (the matrix from the fill's space to the page, as SVG's `matrix(a b c d e f)`),
++  `libcdr:gradient-spread` (`repeat`, `reflect`), `libcdr:gradient-acceleration`, stops with
++  `svg:stop-opacity` and the midpoints as stops of their own. The acceleration makes the colours
++  change faster at the fill's ends, slower in its middle (at 1: the middle colour all along);
++  CorelDRAW 2024's PDF export of a black to white fill at 0, 0.1, .. 1 (256 strips each) gives
++  the curve, symmetric about the middle; no simple formula found to match it (a tangent, a
++  hyperbolic sine and a rational one each miss by up to 3 to 8 % at 0.9). Test drawings made in
++  CorelDRAW 2024 (linear, radial, conical, square, with offsets, turned, skewed, mirrored
++  objects, midpoints, transparent stops, repeated presets, accelerations) match it, but for one
++  sky preset (a radial fill whose matrix makes it 1.8 times smaller than CorelDRAW draws it).
++- (A version 14 clip art's mirrored object, its angle stored as 208.6 where CorelDRAW 2024's
++  version 15 copy has 151.5, fits neither; left as it is, one sample.)
+ - CMX fountain fill types count from 0 (linear, radial, conical, square), CDR's from 1: the
+   radial fills of CMX (vector patterns) came out linear.
+ - Two-colour patterns: CorelDRAW 9's PDF export mirrors them (a diagonal hatch turns the other
+diff --git a/src/lib/CDRContentCollector.cpp b/src/lib/CDRContentCollector.cpp
+index 7c13585..012b953 100644
+--- a/src/lib/CDRContentCollector.cpp
++++ b/src/lib/CDRContentCollector.cpp
+@@ -9,6 +9,8 @@
+ 
+ #include "CDRContentCollector.h"
+ 
++#include <algorithm>
++#include <cfloat>
+ #include <cmath>
+ #include <cstdint>
+ #include <limits>
+@@ -90,17 +92,111 @@ void normalizeAngle(double &angle)
+     angle += 360;
+ }
+ 
++// A path's extent (its curves', not their control points'), in its own coordinates; false if empty
++bool pathBox(const libcdr::CDRPath &path, double &left, double &bottom, double &width, double &height)
++{
++  librevenge::RVNGPropertyListVector nodes;
++  path.writeOut(nodes);
++  double x0 = DBL_MAX, y0 = DBL_MAX, x1 = -DBL_MAX, y1 = -DBL_MAX, px = 0.0, py = 0.0;
++  auto add = [&](double x, double y)
++  {
++    x0 = std::min(x0, x), y0 = std::min(y0, y), x1 = std::max(x1, x), y1 = std::max(y1, y);
++  };
++  const int steps = 32;
++  for (unsigned long i = 0; i < nodes.count(); ++i)
++  {
++    const librevenge::RVNGPropertyList &n = nodes[i];
++    if (!n["librevenge:path-action"] || !n["svg:x"] || !n["svg:y"])
++      continue;
++    const std::string action = n["librevenge:path-action"]->getStr().cstr();
++    const double x = n["svg:x"]->getDouble(), y = n["svg:y"]->getDouble();
++    if (action == "C" && n["svg:x1"] && n["svg:y1"] && n["svg:x2"] && n["svg:y2"])
++    {
++      const double ax = n["svg:x1"]->getDouble(), ay = n["svg:y1"]->getDouble(), bx = n["svg:x2"]->getDouble(), by = n["svg:y2"]->getDouble();
++      for (int k = 1; k < steps; ++k)
++      {
++        const double t = (double)k / steps, s = 1.0 - t;
++        add(s * s * s * px + 3 * s * s * t * ax + 3 * s * t * t * bx + t * t * t * x, s * s * s * py + 3 * s * s * t * ay + 3 * s * t * t * by + t * t * t * y);
++      }
++    }
++    else if (action == "Q" && n["svg:x1"] && n["svg:y1"])
++    {
++      const double ax = n["svg:x1"]->getDouble(), ay = n["svg:y1"]->getDouble();
++      for (int k = 1; k < steps; ++k)
++      {
++        const double t = (double)k / steps, s = 1.0 - t;
++        add(s * s * px + 2 * s * t * ax + t * t * x, s * s * py + 2 * s * t * ay + t * t * y);
++      }
++    }
++    else if (action == "A" && n["svg:rx"] && n["svg:ry"])
++    {
++      // (the SVG arc's centre from its ends, then points along it)
++      double rx = fabs(n["svg:rx"]->getDouble()), ry = fabs(n["svg:ry"]->getDouble());
++      const double phi = n["librevenge:rotate"] ? n["librevenge:rotate"]->getDouble() * M_PI / 180 : 0.0;
++      const bool large = n["librevenge:large-arc"] && n["librevenge:large-arc"]->getInt(), sweep = n["librevenge:sweep"] && n["librevenge:sweep"]->getInt();
++      const double c = cos(phi), sn = sin(phi), dx = (px - x) / 2, dy = (py - y) / 2;
++      const double x1p = c * dx + sn * dy, y1p = -sn * dx + c * dy;
++      if (rx > 0 && ry > 0)
++      {
++        const double lambda = x1p * x1p / (rx * rx) + y1p * y1p / (ry * ry);
++        if (lambda > 1)
++          rx *= sqrt(lambda), ry *= sqrt(lambda);
++        double num = rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p, den = rx * rx * y1p * y1p + ry * ry * x1p * x1p;
++        double f = den > 0 && num > 0 ? sqrt(num / den) : 0.0;
++        if (large == sweep)
++          f = -f;
++        const double cxp = f * rx * y1p / ry, cyp = -f * ry * x1p / rx;
++        const double cx = c * cxp - sn * cyp + (px + x) / 2, cy = sn * cxp + c * cyp + (py + y) / 2;
++        const double t0 = atan2((y1p - cyp) / ry, (x1p - cxp) / rx);
++        double dt = atan2((-y1p - cyp) / ry, (-x1p - cxp) / rx) - t0;
++        if (sweep && dt < 0)
++          dt += 2 * M_PI;
++        else if (!sweep && dt > 0)
++          dt -= 2 * M_PI;
++        for (int k = 1; k < steps; ++k)
++        {
++          const double t = t0 + dt * k / steps;
++          add(cx + rx * cos(t) * c - ry * sin(t) * sn, cy + rx * cos(t) * sn + ry * sin(t) * c);
++        }
++      }
++    }
++    add(x, y);
++    px = x, py = y;
++  }
++  if (x1 < x0 || y1 < y0)
++    return false;
++  left = x0, bottom = y0, width = x1 - x0, height = y1 - y0;
++  return true;
++}
++
+ // A fountain fill's angle on the page (radians, counter-clockwise): one of the object's own is
+-// turned (and mirrored) with the object
+-double pageAngle(const libcdr::CDRGradient &gradient, const libcdr::CDRTransforms &trafos)
++// turned (and mirrored) with the object. It is the angle in the object's box stretched to a
++// square, as a direction: (w cos a, h sin a) on a box of w x h (CorelDRAW 9 draws a fill of 135
++// degrees on a balloon's narrow petals all but vertical). CorelDRAW X7's fills give their own
++// matrix in that box instead (m_matrix: the fill across -0.5 .. 0.5 along its x), whose lines of
++// one colour are stretched with the box (on a box of 2.35 x 0.70 one of 30 degrees comes out at 63)
++double pageAngle(const libcdr::CDRGradient &gradient, const libcdr::CDRTransforms &trafos, const libcdr::CDRPath &path)
+ {
++  double angle = gradient.m_angle, left, bottom, width = 0.0, height = 0.0;
++  if ((gradient.m_boxAngle || gradient.m_hasMatrix) && pathBox(path, left, bottom, width, height) && width > 0 && height > 0)
++  {
++    if (gradient.m_hasMatrix)   // (the normal of the lines: the matrix's inverse's first row, through the box)
++    {
++      const double *m = gradient.m_matrix;
++      angle = atan2(-m[1] / height, m[3] / width);
++      if (m[0] * m[3] - m[1] * m[2] < 0)
++        angle += M_PI;
++    }
++    else
++      angle = atan2(height * sin(angle), width * cos(angle));
++  }
+   if (!gradient.m_objectAngle || trafos.empty())
+-    return gradient.m_angle;
+-  double x0 = 0.0, y0 = 0.0, x1 = cos(gradient.m_angle), y1 = sin(gradient.m_angle);
++    return angle;
++  double x0 = 0.0, y0 = 0.0, x1 = cos(angle), y1 = sin(angle);
+   trafos.applyToPoint(x0, y0);
+   trafos.applyToPoint(x1, y1);
+   if (CDR_ALMOST_ZERO(x1 - x0) && CDR_ALMOST_ZERO(y1 - y0))
+-    return gradient.m_angle;
++    return angle;
+   return atan2(y1 - y0, x1 - x0);
+ }
+ 
+@@ -1049,7 +1145,7 @@ void libcdr::CDRContentCollector::_fillProperties(librevenge::RVNGPropertyList &
+         }
+         else if (m_currentFillStyle.gradient.m_stops.size() == 2)
+         {
+-          double angle = pageAngle(m_currentFillStyle.gradient, m_currentTransforms) * 180 / M_PI;
++          double angle = pageAngle(m_currentFillStyle.gradient, m_currentTransforms, m_currentPath) * 180 / M_PI;
+           normalizeAngle(angle);
+           propList.insert("draw:fill", "gradient");
+           propList.insert("draw:start-color", m_ps.getRGBColorString(m_currentFillStyle.gradient.m_stops[0].m_color));
+@@ -1101,7 +1197,7 @@ void libcdr::CDRContentCollector::_fillProperties(librevenge::RVNGPropertyList &
+         {
+           propList.insert("draw:fill", "gradient");
+           propList.insert("draw:style", "linear");
+-          double angle = pageAngle(m_currentFillStyle.gradient, m_currentTransforms) * 180 / M_PI;
++          double angle = pageAngle(m_currentFillStyle.gradient, m_currentTransforms, m_currentPath) * 180 / M_PI;
+           angle += 90.0;
+           normalizeAngle(angle);
+           propList.insert("draw:angle", (int)angle);
+@@ -1125,33 +1221,77 @@ void libcdr::CDRContentCollector::_fillProperties(librevenge::RVNGPropertyList &
+           static const char *const types[] = { "linear", "linear", "radial", "conical", "square" };
+           const CDRGradient &gradient = m_currentFillStyle.gradient;
+           propList.insert("libcdr:gradient-type", types[gradient.m_type < 5 ? gradient.m_type : 0]);
+-          propList.insert("libcdr:gradient-angle", pageAngle(gradient, m_currentTransforms) * 180 / M_PI);
++          propList.insert("libcdr:gradient-angle", pageAngle(gradient, m_currentTransforms, m_currentPath) * 180 / M_PI);
+           propList.insert("libcdr:gradient-center-x", gradient.m_centerXOffset / 100.0);
+           propList.insert("libcdr:gradient-center-y", gradient.m_centerYOffset / 100.0);
+           propList.insert("libcdr:gradient-edge", gradient.m_edgeOffset / 100.0);
++          // CorelDRAW X7+: the fill's matrix on the page (libcdr:gradient-matrix-a .. -f, as SVG's
++          // matrix(a b c d e f), page units): from its own space, where it runs across -0.5 .. 0.5
++          // along x (a radial or square one to 0.5 from 0, a conical one round 0 from the left),
++          // through the object's box (its centre 0, its sides at -0.5 and 0.5, up positive), the
++          // object's and its group's transforms to the page, as the path. The centre's offset is
++          // the matrix's translation; the edge pad and the angle above are only what CorelDRAW
++          // keeps for older readers.
++          double left, bottom, width, height;
++          if (gradient.m_hasMatrix && pathBox(m_currentPath, left, bottom, width, height) && width > 0 && height > 0)
++          {
++            const double *m = gradient.m_matrix;
++            double px[3] = { 0.0, 1.0, 0.0 }, py[3] = { 0.0, 0.0, 1.0 };
++            for (int k = 0; k < 3; ++k)
++            {
++              const double nx = m[0] * px[k] + m[1] * py[k] + m[4], ny = m[2] * px[k] + m[3] * py[k] + m[5];
++              double x = left + width * (0.5 + nx), y = bottom + height * (0.5 + ny);
++              m_currentTransforms.applyToPoint(x, y);
++              if (!m_groupTransforms.empty())
++                m_groupTransforms.top().applyToPoint(x, y);
++              px[k] = x - m_page.offsetX;
++              py[k] = m_page.height - (y - m_page.offsetY);
++            }
++            propList.insert("libcdr:gradient-matrix-a", px[1] - px[0]);
++            propList.insert("libcdr:gradient-matrix-b", py[1] - py[0]);
++            propList.insert("libcdr:gradient-matrix-c", px[2] - px[0]);
++            propList.insert("libcdr:gradient-matrix-d", py[2] - py[0]);
++            propList.insert("libcdr:gradient-matrix-e", px[0]);
++            propList.insert("libcdr:gradient-matrix-f", py[0]);
++          }
++          if (gradient.m_spread)
++            propList.insert("libcdr:gradient-spread", gradient.m_spread == 1 ? "repeat" : "reflect");
++          // (-1 .. 1: the colours change faster at the fill's ends than in its middle, or the other
++          // way; libcdr's own, the curve the consumer's)
++          if (gradient.m_acceleration != 0.0)
++            propList.insert("libcdr:gradient-acceleration", gradient.m_acceleration);
+           librevenge::RVNGPropertyListVector stops;
+-          for (auto &gradStop : gradient.m_stops)
++          for (size_t k = 0; k < gradient.m_stops.size(); ++k)
+           {
++            const CDRGradientStop &gradStop = gradient.m_stops[k];
+             librevenge::RVNGPropertyList stopElement;
+             stopElement.insert("svg:offset", gradStop.m_offset, librevenge::RVNG_PERCENT);
+             stopElement.insert("svg:stop-color", m_ps.getRGBColorString(gradStop.m_color));
++            if (gradStop.m_opacity < 1.0)
++              stopElement.insert("svg:stop-opacity", gradStop.m_opacity, librevenge::RVNG_PERCENT);
+             stops.append(stopElement);
+-            // a two colour fill's midpoint (versions 7+; 0 before): the colours half mixed there,
+-            // evenly on both sides of it (as CorelDRAW 9's PDF exports show)
+-            if (gradient.m_stops.size() == 2 && &gradStop == &gradient.m_stops[0] && gradient.m_midPoint > 0.0
+-                && gradient.m_midPoint < 1.0 && gradient.m_midPoint != 0.5)
+-            {
+-              const unsigned a = m_ps._getRGBColor(gradient.m_stops[0].m_color);
+-              const unsigned b = m_ps._getRGBColor(gradient.m_stops[1].m_color);
+-              const double at = gradient.m_stops[0].m_offset + gradient.m_midPoint * (gradient.m_stops[1].m_offset - gradient.m_stops[0].m_offset);
+-              librevenge::RVNGString mixed;
+-              mixed.sprintf("#%.2x%.2x%.2x", (((a >> 16) & 0xff) + ((b >> 16) & 0xff) + 1) / 2,
+-                            (((a >> 8) & 0xff) + ((b >> 8) & 0xff) + 1) / 2, ((a & 0xff) + (b & 0xff) + 1) / 2);
+-              librevenge::RVNGPropertyList midElement;
+-              midElement.insert("svg:offset", at, librevenge::RVNG_PERCENT);
+-              midElement.insert("svg:stop-color", mixed);
+-              stops.append(midElement);
+-            }
++            // the midpoint to the next stop: the two colours half mixed there, evenly on both sides
++            // of it (as CorelDRAW 9's PDF exports show). A two colour fill's own (versions 7 to 14; 0
++            // before: not set), with a matrix each stop's (0 and 1 too: half mixed at a stop)
++            if (k + 1 >= gradient.m_stops.size())
++              continue;
++            const double mid = gradient.m_stopMidPoints ? gradStop.m_midPoint : gradient.m_stops.size() == 2 ? gradient.m_midPoint : 0.5;
++            if (mid == 0.5 || mid < 0.0 || mid > 1.0 || (!gradient.m_stopMidPoints && (mid <= 0.0 || mid >= 1.0)))
++              continue;
++            const CDRGradientStop &next = gradient.m_stops[k + 1];
++            const unsigned a = m_ps._getRGBColor(gradStop.m_color);
++            const unsigned b = m_ps._getRGBColor(next.m_color);
++            librevenge::RVNGString mixed;
++            mixed.sprintf("#%.2x%.2x%.2x", (((a >> 16) & 0xff) + ((b >> 16) & 0xff) + 1) / 2,
++                          (((a >> 8) & 0xff) + ((b >> 8) & 0xff) + 1) / 2, ((a & 0xff) + (b & 0xff) + 1) / 2);
++            librevenge::RVNGPropertyList midElement;
++            // (0: just after the stop, not on it: a consumer takes the first of two stops at one offset)
++            const double at = std::min(std::max(mid, 1e-4), 1.0 - 1e-4);
++            midElement.insert("svg:offset", gradStop.m_offset + at * (next.m_offset - gradStop.m_offset), librevenge::RVNG_PERCENT);
++            midElement.insert("svg:stop-color", mixed);
++            if (gradStop.m_opacity < 1.0 || next.m_opacity < 1.0)
++              midElement.insert("svg:stop-opacity", (gradStop.m_opacity + next.m_opacity) / 2, librevenge::RVNG_PERCENT);
++            stops.append(midElement);
+           }
+           propList.insert("libcdr:gradient-stops", stops);
+         }
+diff --git a/src/lib/CDRParser.cpp b/src/lib/CDRParser.cpp
+index ce61a63..c6dfc25 100644
+--- a/src/lib/CDRParser.cpp
++++ b/src/lib/CDRParser.cpp
+@@ -15,6 +15,7 @@
+ #include <math.h>
+ #include <string.h>
+ #include <algorithm>
++#include <cmath>
+ #include <sstream>
+ #include <set>
+ #ifndef BOOST_ALL_NO_LIB
+@@ -1519,6 +1520,7 @@ void libcdr::CDRParser::readFild(librevenge::RVNGInputStream *input, unsigned le
+ {
+   if (!_redirectX6Chunk(&input, length))
+     throw GenericException();
++  const long recordEnd = input->tell() + (long)length;
+   unsigned fillId = readU32(input);
+   if (m_version >= 1300)
+     input->seek(8, librevenge::RVNG_SEEK_CUR);
+@@ -1562,6 +1564,7 @@ void libcdr::CDRParser::readFild(librevenge::RVNGInputStream *input, unsigned le
+     }
+     gradient.m_angle = readAngle(input);
+     gradient.m_objectAngle = m_version >= 600;   // (CorelDRAW 5: -47.5 for a fill of 0 on an object turned by it)
++    gradient.m_boxAngle = m_version >= 600;
+     gradient.m_centerXOffset = readInteger(input);
+     gradient.m_centerYOffset = readInteger(input);
+     if (m_version >= 600)
+@@ -1586,6 +1589,55 @@ void libcdr::CDRParser::readFild(librevenge::RVNGInputStream *input, unsigned le
+         input->seek(3, librevenge::RVNG_SEEK_CUR);
+       gradient.m_stops.push_back(stop);
+     }
++    // the fill's matrix in the object's box (CorelDRAW X7's fountain fills, which CorelDRAW 2024
++    // writes in its version 15 files too; not in CorelDRAW X5's, whose records end before it, nor
++    // X6's): 3 bytes on, its offset, then its 2 x 2 part; taken when the record holds it and it
++    // makes sense
++    if (m_version >= 1500 && input->tell() + 3 + 7 * 8 <= recordEnd)
++    {
++      input->seek(3, librevenge::RVNG_SEEK_CUR);
++      double v[7];
++      for (double &d : v)
++        d = readDouble(input);
++      const double det = v[2] * v[6] - v[3] * v[5];
++      bool sane = std::isfinite(det) && fabs(det) > 1e-6 && v[4] == 0.0;
++      for (double d : v)
++        sane = sane && std::isfinite(d) && fabs(d) < 1e3;
++      if (sane)
++      {
++        const double m[6] = { v[2], v[3], v[5], v[6], v[0], v[1] };
++        std::copy(m, m + 6, gradient.m_matrix);
++        gradient.m_hasMatrix = true;
++        // then 8 bytes, the spread (bit 1: repeated, bit 0 with it: mirrored), 5 bytes, the
++        // acceleration (a double, -1 .. 1), a byte (1 with an acceleration), and for each stop 5
++        // bytes: 0, its opacity, 0, 0, its midpoint to the next one (a share of 100)
++        if (input->tell() + 8 + 1 + 5 + 8 + 1 + 5 * (long)gradient.m_stops.size() <= recordEnd)
++        {
++          input->seek(8, librevenge::RVNG_SEEK_CUR);
++          const unsigned char spread = readU8(input);
++          input->seek(5, librevenge::RVNG_SEEK_CUR);
++          const double acceleration = readDouble(input);
++          input->seek(1, librevenge::RVNG_SEEK_CUR);
++          std::vector<std::pair<double, double> > more;
++          bool valid = spread <= 3;
++          for (size_t i = 0; i < gradient.m_stops.size(); ++i)
++          {
++            const unsigned char e0 = readU8(input), opacity = readU8(input), e2 = readU8(input), e3 = readU8(input), midPoint = readU8(input);
++            valid = valid && !e0 && !e2 && !e3 && midPoint <= 100;
++            more.push_back(std::make_pair(opacity / 255.0, midPoint / 100.0));
++          }
++          if (valid)
++          {
++            gradient.m_spread = (spread & 2) ? ((spread & 1) ? 2 : 1) : 0;
++            if (std::isfinite(acceleration) && fabs(acceleration) <= 1.0)
++              gradient.m_acceleration = acceleration;
++            for (size_t i = 0; i < more.size(); ++i)
++              gradient.m_stops[i].m_opacity = more[i].first, gradient.m_stops[i].m_midPoint = more[i].second;
++            gradient.m_stopMidPoints = true;
++          }
++        }
++      }
++    }
+   }
+   break;
+   case 7: // Pattern
+diff --git a/src/lib/CDRTypes.h b/src/lib/CDRTypes.h
+index d610148..100a209 100644
+--- a/src/lib/CDRTypes.h
++++ b/src/lib/CDRTypes.h
+@@ -68,9 +68,11 @@ struct CDRGradientStop
+ {
+   CDRColor m_color;
+   double m_offset;
+-  CDRGradientStop() : m_color(), m_offset(0.0) {}
++  double m_opacity;    // (CorelDRAW X7+)
++  double m_midPoint;   // to the next stop, where the two are half mixed (CorelDRAW X7+)
++  CDRGradientStop() : m_color(), m_offset(0.0), m_opacity(1.0), m_midPoint(0.5) {}
+   CDRGradientStop(const CDRColor &color, double offset)
+-    : m_color(color), m_offset(offset) {}
++    : m_color(color), m_offset(offset), m_opacity(1.0), m_midPoint(0.5) {}
+ };
+ 
+ struct CDRGradient
+@@ -83,9 +85,15 @@ struct CDRGradient
+   int m_centerXOffset;
+   int m_centerYOffset;
+   bool m_objectAngle;   // the angle is the object's own (versions 6+), turned with it; else the page's
++  bool m_boxAngle;      // that one in the object's box stretched to a square (versions 6+, see pageAngle)
++  bool m_hasMatrix;     // CorelDRAW X7+: the fill's matrix in the object's box (see pageAngle)
++  double m_matrix[6];   // (x' = m0 x + m1 y + m4, y' = m2 x + m3 y + m5)
++  unsigned char m_spread;   // with the matrix: past its ends 0 the end colours, 1 repeated, 2 repeated mirrored
++  bool m_stopMidPoints;     // with the matrix: the stops' own midpoints and opacities
++  double m_acceleration;    // with the matrix: -1 .. 1 (0: none)
+   std::vector<CDRGradientStop> m_stops;
+   CDRGradient()
+-    : m_type(0), m_mode(0), m_angle(0.0), m_midPoint(0.0), m_edgeOffset(0), m_centerXOffset(0), m_centerYOffset(0), m_objectAngle(false), m_stops() {}
++    : m_type(0), m_mode(0), m_angle(0.0), m_midPoint(0.0), m_edgeOffset(0), m_centerXOffset(0), m_centerYOffset(0), m_objectAngle(false), m_boxAngle(false), m_hasMatrix(false), m_matrix{1.0, 0.0, 0.0, 1.0, 0.0, 0.0}, m_spread(0), m_stopMidPoints(false), m_acceleration(0.0), m_stops() {}
+ };
+ 
+ struct CDRImageFill

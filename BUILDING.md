@@ -24,7 +24,7 @@ CorelDRAW, Visio, draw.io: all of them once all their libraries are present) and
 | dependency | for | option |
 |---|---|---|
 | [lunasvg](https://github.com/gereoffy/lunasvg) (our fork, with plutovg) | SVG; and the rasterizer every reader draws with (DXF, DWG and WMF / EMF: nitrodxf, nitrodwg and nitrometa are our own) | `NITROVEC=0` leaves every drawing format out (libnitrovec.a) |
-| [libcdr](https://github.com/gereoffy/libcdr) (our fork), librevenge, lcms2, the boost headers; mimalloc | CorelDRAW | part of `NITROVEC`; `MIMALLOC=0`: the C++ code with the system malloc |
+| [libcdr](https://github.com/LibreOffice/libcdr) (with `patches/libcdr/`), librevenge, lcms2, the boost headers; mimalloc | CorelDRAW | part of `NITROVEC`; `MIMALLOC=0`: the C++ code with the system malloc |
 | libvisio ([our fork](https://github.com/gereoffy/libvisio) with fixes, iconv instead of ICU), libxml2's XML reader (configured by `patches/libxml2/`, `patches/libxml2.patch`; libvisio's token tables generated once into `patches/libvisio/`) | Visio, through the CorelDRAW code; libxml2 also for draw.io (nitrodio) | part of `NITROVEC` |
 | [pdfparse3](https://github.com/gereoffy/pdfparse3)'s C++ object layer; FreeType (the font drivers `patches/freetype/` configures); Brotli's and Zstandard's decoders | PDF (nitropdf), font files (nitrotype); Brotli: the WOFF2 fonts FreeType reads; Zstandard: the EPS files of Illustrator 24 and later (nitroai) | part of `NITROVEC` |
 | [dav1d](https://code.videolan.org/videolan/dav1d) | AVIF with nitroavif; without it AVIF goes to ImageIO / WIC | `DAV1D=0` |
@@ -36,11 +36,13 @@ CorelDRAW, Visio, draw.io: all of them once all their libraries are present) and
 
 dav1d is built with meson + ninja in a Python virtual environment (`third_party/tools/venv`),
 universal (x86_64 + arm64) on macOS; `WINCC=… scripts/get-deps.sh` also cross-compiles it and zlib-ng
-for the Windows viewer (`third_party/dav1d-win`, `third_party/zlib-ng-win`). The script applies two
+for the Windows viewer (`third_party/dav1d-win`, `third_party/zlib-ng-win`). The script applies
 patches: `patches/librevenge.patch` (embedded images pass through without base64, property lists
-are moved instead of copied, a damaged OLE header is refused) and `patches/libxml2.patch` (on Windows
-the hash tables' seed without bcrypt.dll); lunasvg's, libcdr's and libvisio's fixes are commits in
-our forks, fetched by their pinned commits. It also builds NASM 3.02 locally for libjpeg-turbo's and
+are moved instead of copied, a damaged OLE header is refused), `patches/libxml2.patch` (on Windows
+the hash tables' seed without bcrypt.dll) and `patches/libcdr/` (our libcdr fixes not upstream yet,
+on LibreOffice's libcdr at a pinned commit: it took the others from our fork, now archived; libcdr
+is built without ICU); lunasvg's and libvisio's fixes are commits in our forks, fetched by their
+pinned commits. It also builds NASM 3.02 locally for libjpeg-turbo's and
 dav1d's x86 assembly.
 
 **draw.io stencils:** `scripts/gen-drawio-stencils.py` (run by `get-deps.sh`; python3) downloads draw.io's

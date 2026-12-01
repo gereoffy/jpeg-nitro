@@ -18,7 +18,7 @@ Also runs on Apple Silicon (M1 MacBook Air, see [below](#apple-silicon-m1)); the
 | **nitrotiff** | TIFF (none, PackBits, LZW, Deflate, CCITT G3 / G4; 1–16-bit gray, palette, RGB, CMYK, alpha; strips / tiles, chunky / planar) | strips and tiles in parallel (Deflate also through nitropng's parallel inflate); uncompressed: converted straight from the file, in parallel | 13 MP 16-bit scan (73 MB): **~2 ms**; 17 MP LZW: **~6 ms** | ImageIO ~31 ms; ~46 ms |
 | **nitroavif** | AVIF (AV1 in HEIF: 8–12-bit, 4:2:0 – 4:4:4, gray, alpha, grids, crop / rotation / mirroring) | own HEIF parsing (shared with nitroheic), AV1 by [dav1d](https://code.videolan.org/videolan/dav1d); grid tiles decoded in parallel, our own parallel color conversion (chroma upsampled linearly) | 41 web AVIFs: **~10 ms** avg. (M1: 10.8 ms; Windows i5: 13 ms) | ImageIO ~32 ms (M1: 22 ms); WIC: only with a Store extension |
 | **nitrosvg** | SVG (without filters) | lunasvg parser + plutovg renderer, with font lookup in the system and user font folders | 38 MB SVG: **~0.53 s** | WebKit ~1.4 s, CoreSVG ~2.4 s |
-| **nitrocdr** | CorelDRAW 5 – X6 (CDR), CMX | our [libcdr fork](https://github.com/gereoffy/libcdr) with many fixes (text styles, line spacing, clipping, bitmap transparency) and a 2× faster librevenge; draws directly with plutovg | 17.7 MB all-vector CDR: **~1.8 s**, ~3× faster | original libcdr `cdr2xhtml` ~5.4 s (only converting to SVG) |
+| **nitrocdr** | CorelDRAW 5 – X6 (CDR), CMX | [libcdr](https://github.com/LibreOffice/libcdr) with our many fixes (text styles, line spacing, clipping, bitmap transparency; taken upstream, the rest in `patches/libcdr/`) and a 2× faster librevenge; draws directly with plutovg | 17.7 MB all-vector CDR: **~1.8 s**, ~3× faster | original libcdr `cdr2xhtml` ~5.4 s (only converting to SVG) |
 | **nitrocdr** (Visio) | Visio VSD 5 – 2010, VSDX / VSDM, VDX, stencils and templates | our [libvisio fork](https://github.com/gereoffy/libvisio) (ICU replaced with iconv; libxml2's reader for the XML forms) through the same painter; the pictures decoded in parallel | network and rack diagrams: a few ms each; a 15 MB VSD with pictures: **~85 ms** | |
 | **nitrometa** | WMF (placeable or not), EMF | our own reader: the GDI records played into a display list of device-space paths (text as glyph outlines), drawn with plutovg | 521 WMFs and 34 EMFs: a few ms each, the largest (a 0.8 MB EMF of 35 000 records) 22 ms read + 43 ms drawn (600 px) | |
 | **nitrodxf** | AutoCAD DXF (ASCII, R12 – 2018) | our own reader: the model space and each layout flattened (blocks expanded) into a display list of float paths, drawn with plutovg | 7.5 MB floor plan: **~11 ms** read + **~6 ms** drawn (2000 px; 21 ms on one thread); 1.1 GB DXF: 2.9 + 1.5 s | ezdxf (Python) ~8.7 s |
@@ -486,15 +486,16 @@ box (with a small margin), not the page size set in the file, so a small logo fi
 pages of a multi-page document share one area (the bounding box of all of them), so what lies above
 each other on them, like the floors of a building, stays in place when paging. Paging, zooming and
 the sharp detail work as for SVG ([ and ] switch between the pages, keeping the zoom and the
-position). libcdr comes from our fork, [gereoffy/libcdr](https://github.com/gereoffy/libcdr), which
-has the fixes this needed, one commit each: open paths are not filled; text keeps its rotation, its
+position). libcdr is LibreOffice's, with the fixes this needed, one commit each (made in our fork,
+[gereoffy/libcdr](https://github.com/gereoffy/libcdr), now archived, and taken upstream; the few not
+upstream yet are in `patches/libcdr/`): open paths are not filled; text keeps its rotation, its
 horizontal stretch, bold and italic, its exact size and the shifts that place the words of imported
 PDF text, and is placed at its real origin; `CMYK100` colors (CorelDRAW 2022) are not white;
 objects on hidden layers are skipped (an imported PDF keeps its switched-off layers as hidden
 layers); symbol definitions do not make an extra page; bitmaps keep their transparent background and
 are cut to their own outline (the wall hatch of imported plans); texts lost in CorelDRAW 5 and 7–X5
-files show; and ICU is replaced by iconv (code pages; without a charset, windows-1250 when the text
-has ő/ű). Fonts come from /Library/Fonts, /System/Library/Fonts and ~/Library/Fonts (Bitstream names
+files show; and it is built without ICU, with iconv (code pages; without a charset, windows-1250
+when the text has ő/ű). Fonts come from /Library/Fonts, /System/Library/Fonts and ~/Library/Fonts (Bitstream names
 such as "Futura Lt BT" map to the family); a missing font is replaced by a similar one, so its text
 may run a little longer or shorter. Lines are never thinner than one device pixel, as in CorelDRAW.
 Arrowheads, gradients, two-color, bitmap and full-color pattern fills are drawn as CorelDRAW 9 draws

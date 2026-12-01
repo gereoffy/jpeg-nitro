@@ -47,7 +47,7 @@ the builds that use them link them in, under their own licenses:
 - lunasvg and plutovg (our fork: https://github.com/gereoffy/lunasvg): MIT; plutovg's rasterizer
   is FreeType's smooth rasterizer, under the FreeType License: portions of this software are
   copyright (c) 2014 The FreeType Project (www.freetype.org), all rights reserved
-- libcdr (our fork: https://github.com/gereoffy/libcdr): MPL-2.0
+- libcdr (our changes in patches/libcdr/): MPL-2.0
 - libvisio (our fork: https://github.com/gereoffy/libvisio): MPL-2.0
 - librevenge (our changes in patches/): MPL-2.0
 - libxml2 (our configuration and changes in patches/): MIT
