@@ -487,10 +487,10 @@ pages of a multi-page document share one area (the bounding box of all of them),
 each other on them, like the floors of a building, stays in place when paging. Paging, zooming and
 the sharp detail work as for SVG ([ and ] switch between the pages, keeping the zoom and the
 position). libcdr is LibreOffice's, with the fixes this needed, one commit each (made in our fork,
-[gereoffy/libcdr](https://github.com/gereoffy/libcdr), now archived, and taken upstream; the few not
-upstream yet are in `patches/libcdr/`): open paths are not filled; text keeps its rotation, its
-horizontal stretch, bold and italic, its exact size and the shifts that place the words of imported
-PDF text, and is placed at its real origin; `CMYK100` colors (CorelDRAW 2022) are not white;
+[gereoffy/libcdr](https://github.com/gereoffy/libcdr), now archived, and taken upstream; the one
+for fountain fills not upstream is in `patches/libcdr/`): open paths are not filled; text keeps its
+rotation, its horizontal stretch, bold and italic, its exact size and the shifts that place the
+words of imported PDF text, and is placed at its real origin; `CMYK100` colors (CorelDRAW 2022) are not white;
 objects on hidden layers are skipped (an imported PDF keeps its switched-off layers as hidden
 layers); symbol definitions do not make an extra page; bitmaps keep their transparent background and
 are cut to their own outline (the wall hatch of imported plans); texts lost in CorelDRAW 5 and 7–X5

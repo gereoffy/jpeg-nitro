@@ -76,9 +76,7 @@
         {
           "type": "patch",
           "paths": [
-            "../../patches/libcdr/0001-fountain-fill-matrix.patch",
-            "../../patches/libcdr/0002-cmyk-profile-extern-c.patch",
-            "../../patches/libcdr/0003-svg-decimal-point.patch"
+            "../../patches/libcdr/0001-fountain-fill-matrix.patch"
           ],
           "dest": "third_party/libcdr"
         },
