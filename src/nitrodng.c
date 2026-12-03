@@ -1243,10 +1243,33 @@ static inline void pana8_refill(Pana8Bits *b) {   // to 56 .. 63 bits (zeros pas
     b->left |= 56;
 }
 
+// The combined table: the next PANA8_FAST bits -> a sample's difference and the bits its code and the difference
+// take, where they fit (else 0: from the code table). One lookup instead of two steps that wait for each other:
+// a third faster (GH6, S5 II, S1R II). 14 bits (64 KB): 90 - 100 % of the samples fit, at most 9 % slower than
+// the best size on any camera; 12 bits (16 KB, in the L1 cache) are up to 8 % faster on the S9 and S1R II (95 %
+// fit) but 35 - 60 % slower on the GH6, G9 II and GH7 (60 - 88 %); 15 bits fit no more samples than 14.
+#define PANA8_FAST 14
+typedef struct {
+    int16_t diff;
+    uint8_t bits, pad;
+} Pana8Fast;
+
+static void pana8_fast(const uint16_t *lut, int lbits, Pana8Fast *ft) {
+    memset(ft, 0, sizeof *ft << PANA8_FAST);
+    if (lbits > PANA8_FAST) return;   // (longer codes: the bits do not tell which one it is)
+    for (unsigned i = 0; i < 1u << PANA8_FAST; i++) {
+        unsigned e = lut[i >> (PANA8_FAST - lbits)], l = e & 0xff, cat = e >> 8;
+        if (!l || l + cat > PANA8_FAST) continue;
+        unsigned d = cat ? i >> (PANA8_FAST - l - cat) & ((1u << cat) - 1) : 0;
+        int diff = cat ? (d >> (cat - 1) ? (int)d : (int)d - (1 << cat) + 1) : 0;
+        ft[i] = (Pana8Fast){(int16_t)diff, (uint8_t)(l + cat), 0};
+    }
+}
+
 // One strip (its n bytes at s) into raw (row length rw). Returns 1 if it has a bit sequence that is no code (its
 // samples from there on are left 0), else 0.
-static int pana8_decode_strip(const uint8_t *s, size_t n, const uint16_t *lut, int lbits, const unsigned init[4],
-                              uint16_t *raw, size_t rw, const PanaStrip *st) {
+static int pana8_decode_strip(const uint8_t *s, size_t n, const uint16_t *lut, int lbits, const Pana8Fast *ft,
+                              const unsigned init[4], uint16_t *raw, size_t rw, const PanaStrip *st) {
     unsigned pred[4] = {init[0], init[1], init[2], init[3]};   // top left, bottom left, top right, bottom right
     Pana8Bits b = {s, n, 0, 0, 0};
     int every = lbits > 12;   // a code and its bits: 28 at most (two in a refill), else 32
@@ -1255,15 +1278,22 @@ static int pana8_decode_strip(const uint8_t *s, size_t n, const uint16_t *lut, i
         for (int x = 0; x < st->w; x += 2) {
             for (int k = 0; k < 4; k++) {
                 if (!(k & 1) || every) pana8_refill(&b);   // (unconditionally: refilling when short is a coin toss)
-                unsigned e = lut[b.acc >> (64 - lbits)], l = e & 0xff, cat = e >> 8;
-                if (!l) return 1;
-                // its cat bits after the code; below half of 2^cat: negative (as JPEG's); without branches (the
-                // sign is a coin toss), cat 0 too
-                uint64_t a = b.acc << l;
-                unsigned d = (unsigned)(a >> 1 >> (63 - cat)), half = (1u << cat) >> 1;
-                int diff = (int)d - ((int)((1u << cat) - 1) & -(int)(d < half));
-                b.acc = a << cat;
-                b.left -= (int)(l + cat);
+                Pana8Fast f = ft[b.acc >> (64 - PANA8_FAST)];
+                int diff = f.diff;
+                if (f.bits) {
+                    b.acc <<= f.bits;
+                    b.left -= f.bits;
+                } else {   // a longer one (or no code)
+                    unsigned e = lut[b.acc >> (64 - lbits)], l = e & 0xff, cat = e >> 8;
+                    if (!l) return 1;
+                    // its cat bits after the code; below half of 2^cat: negative (as JPEG's); without branches
+                    // (the sign is a coin toss), cat 0 too
+                    uint64_t a = b.acc << l;
+                    unsigned d = (unsigned)(a >> 1 >> (63 - cat)), half = (1u << cat) >> 1;
+                    diff = (int)d - ((int)((1u << cat) - 1) & -(int)(d < half));
+                    b.acc = a << cat;
+                    b.left -= (int)(l + cat);
+                }
                 int v = (int)pred[k] + diff;
                 pred[k] = v < 0 ? 0 : v > 65535 ? 65535 : (unsigned)v;
             }
@@ -1285,12 +1315,14 @@ static int pana8_decode_strip(const uint8_t *s, size_t n, const uint16_t *lut, i
 static int pana8_decode(const uint8_t *data, size_t len, const ndng_info *in, uint16_t *raw, int nthreads) {
     Tiff t = {data, len, 1};
     uint32_t ifd0 = t32(&t, 4);
-    uint16_t *lut = malloc(65536 * sizeof *lut);
+    uint16_t *lut = malloc(65536 * sizeof *lut + (sizeof(Pana8Fast) << PANA8_FAST));
     int lbits = 16;
     if (!lut || pana8_table(&t, ifd0, lut, &lbits)) {
         free(lut);
         return -1;
     }
+    Pana8Fast *ft = (Pana8Fast *)(lut + 65536);
+    pana8_fast(lut, lbits, ft);
     // the predictions before a strip's first block: red, green (the second one at the top right), blue
     unsigned init[4] = {(unsigned)ival(&t, tag(&t, ifd0, 0x3C), 0), (unsigned)ival(&t, tag(&t, ifd0, 0x3D), 0),
                         (unsigned)ival(&t, tag(&t, ifd0, 0x3E), 0), (unsigned)ival(&t, tag(&t, ifd0, 0x3F), 0)};
@@ -1299,6 +1331,7 @@ static int pana8_decode(const uint8_t *data, size_t len, const ndng_info *in, ui
     _Atomic int *pd = &damaged;
     Tiff *pt = &t;
     const uint16_t *plut = lut;
+    const Pana8Fast *pft = ft;
     const unsigned *pinit = init;
     nitro_parallel_n((size_t)ns, nthreads, ^(size_t k) {
         PanaStrip st;
@@ -1308,7 +1341,7 @@ static int pana8_decode(const uint8_t *data, size_t len, const ndng_info *in, ui
         }
         uint64_t bytes = ((uint64_t)st.bits + 7) / 8, have = st.off < len ? MIN(bytes, (uint64_t)(len - st.off)) : 0;
         if (have < bytes) atomic_store(pd, 1);
-        if (pana8_decode_strip(data + (have ? st.off : 0), (size_t)have, plut, lbits, pinit, raw, (size_t)in->raw_w, &st))
+        if (pana8_decode_strip(data + (have ? st.off : 0), (size_t)have, plut, lbits, pft, pinit, raw, (size_t)in->raw_w, &st))
             atomic_store(pd, 1);
     });
     free(lut);
