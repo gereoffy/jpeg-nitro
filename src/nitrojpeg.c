@@ -450,6 +450,18 @@ int nj_find_embedded(const uint8_t *data, size_t len, size_t *offset, size_t *si
         *orientation = 0;   // (the JPEG's own)
         return 0;
     }
+    if (len >= 16 && !memcmp(data, "IIU\0", 4)) {
+        // Panasonic RW2 (nitrodng develops the usual raw format, this is for the others): the camera's
+        // JPEG (1920 pixels wide) is IFD0's tag 0x2E
+        Tiff t = {data, len, 1};
+        uint32_t ifd0 = t32(&t, 4), orient = tiff_tag(&t, ifd0, 0x112, NULL, NULL);
+        Entry e = tag(&t, ifd0, 0x2E);   // (it may lie beyond a header)
+        if (e.type != 7 || e.count < 4 || (e.pos < len - 2 && !(data[e.pos] == 0xFF && data[e.pos + 1] == 0xD8))) return -1;
+        *offset = e.pos;
+        *size = e.count;
+        *orientation = orient >= 1 && orient <= 8 ? (int)orient : 1;
+        return 0;
+    }
     if (len < 16 || !(data[0] == data[1] && (data[0] == 'I' || data[0] == 'M'))) return -1;
     Tiff t = {data, len, data[0] == 'I'};
     if (t16(&t, 2) != 42) return -1;

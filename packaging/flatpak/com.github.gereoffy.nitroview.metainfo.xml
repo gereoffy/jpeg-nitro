@@ -32,6 +32,7 @@
     <mediatype>image/wmf</mediatype>
     <mediatype>image/emf</mediatype>
     <mediatype>image/x-adobe-dng</mediatype>
+    <mediatype>image/x-panasonic-rw2</mediatype>
     <mediatype>application/vnd.visio</mediatype>
     <mediatype>application/vnd.ms-visio.drawing.main+xml</mediatype>
     <mediatype>application/vnd.ms-visio.drawing.macroEnabled.main+xml</mediatype>

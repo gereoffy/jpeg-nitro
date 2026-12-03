@@ -35,8 +35,56 @@ static int invert3(const double m[9], double r[9]) {
     return 0;
 }
 
+// ---------------------------------------------------------------------------
+// Panasonic RW2: a TIFF header of its own ("IIU\0"), the sensor's tags in IFD0
+
+// The file has no colour matrix: one serves every camera, Adobe's for the DC-GX9 (a 20 MP Four Thirds
+// sensor; as LibRaw lists it), XYZ -> camera like a DNG's ColorMatrix. The exposure (stops): with it the
+// GX9's raw pictures are as bright as its own JPEGs (in the mean, of nine).
+static const float g_pana_xyz[9] = {0.7564f, -0.2263f, -0.0606f, -0.3148f, 1.1239f, 0.2177f, -0.0540f, 0.1435f, 0.4853f};
+static const float g_pana_exposure = 0.9f;
+
+static int rw2_info(const uint8_t *data, size_t len, ndng_info *in) {
+    Tiff t = {data, len, 1};
+    uint32_t ifd0 = t32(&t, 4);
+    #define V(TAG) ival(&t, tag(&t, ifd0, TAG), 0)
+    // raw format 4: 12-bit samples packed 14 to 16 bytes (other formats: the preview JPEG, nitrojpeg)
+    if (V(0x2D) != 4 || V(0x0A) != 12 || !tag(&t, ifd0, 0x118).found) return -1;
+    in->raw_w = V(0x02);
+    in->raw_h = V(0x03);
+    if (in->raw_w < 16 || in->raw_h < 16 || in->raw_w > 65535 || in->raw_h > 65535) return -1;
+    in->pana_off = (uint32_t)tiff_u32(&t, tag(&t, ifd0, 0x118), 0);
+    if (!in->pana_off || in->pana_off >= len) return -1;
+    in->area[0] = V(0x04);   // the sensor's borders: top, left, bottom, right
+    in->area[1] = V(0x05);
+    in->area[2] = V(0x06);
+    in->area[3] = V(0x07);
+    int aw = in->area[3] - in->area[1], ah = in->area[2] - in->area[0];
+    if (in->area[0] < 0 || in->area[1] < 0 || in->area[2] > in->raw_h || in->area[3] > in->raw_w || aw < 8 || ah < 8) return -1;
+    in->crop[2] = in->width = aw;
+    in->crop[3] = in->height = ah;
+    static const int pat[4][4] = {{0, 1, 1, 2}, {1, 0, 2, 1}, {1, 2, 0, 1}, {2, 1, 1, 0}};   // RGGB, GRBG, GBRG, BGGR
+    int p = V(0x09);
+    memcpy(in->cfa, pat[p >= 1 && p <= 4 ? p - 1 : 0], sizeof in->cfa);
+    in->compression = 34316;
+    in->bps = 12;
+    int black[3] = {V(0x1C), V(0x1D), V(0x1E)};   // red, green, blue: 15 less than the sensor's (as rawspeed reads them)
+    for (int i = 0; i < 4; i++) in->black[i] = (float)(black[in->cfa[i]] + 15);
+    in->white = V(0x0E) > black[1] ? (float)V(0x0E) : 4095;
+    int wb[3] = {V(0x24), V(0x25), V(0x26)};   // the camera's white balance: the colours' gains (red, green, blue)
+    if (!wb[0] || !wb[1] || !wb[2]) wb[0] = V(0x11), wb[1] = 256, wb[2] = V(0x12);   // (older cameras: red, blue / 256)
+    for (int c = 0; c < 3; c++) in->neutral[c] = wb[0] && wb[1] && wb[2] ? (float)wb[1] / (float)wb[c] : 1;
+    memcpy(in->cam_xyz, g_pana_xyz, sizeof in->cam_xyz);
+    in->exposure = g_pana_exposure;
+    int o = V(0x112);
+    in->orientation = o >= 1 && o <= 8 ? o : 1;
+    #undef V
+    return 0;
+}
+
 int ndng_read_info(const uint8_t *data, size_t len, ndng_info *info) {
     memset(info, 0, sizeof *info);
+    if (len >= 16 && !memcmp(data, "IIU\0", 4)) return rw2_info(data, len, info);
     if (len < 16 || !(data[0] == data[1] && (data[0] == 'I' || data[0] == 'M'))) return -1;
     Tiff t = {data, len, data[0] == 'I'};
     if (t16(&t, 2) != 42) return -1;
@@ -866,6 +914,121 @@ static void develop_row(float *const e[5], float *const o[5], int n, int green_e
     #undef STORE_PX
 }
 
+// ---------------------------------------------------------------------------
+// Panasonic's raw format 4, as dcraw reads it: the data in blocks of 0x4000 bytes (their last 0x2008 bytes
+// first), each 16-byte group of a block one 128-bit number read from its top bit down, 14 samples to a
+// group: per even / odd column a 12-bit start, then 8-bit steps at a scale that every third sample sets.
+
+typedef struct {
+    const uint8_t *d;    // the raw data, its length
+    size_t n;
+    size_t next;         // the block to load next
+    uint32_t vbits;      // the bits of the loaded block not read yet (0: none, load the next)
+    uint8_t buf[0x4001];
+} Pana;
+
+static void pana_copy(const Pana *p, uint8_t *dst, size_t off, size_t cnt) {   // zeros past the data
+    size_t k = off < p->n ? MIN(cnt, p->n - off) : 0;
+    memcpy(dst, p->d + off, k);
+    memset(dst + k, 0, cnt - k);
+}
+
+static void pana_load(Pana *p) {
+    size_t o = p->next++ * 0x4000;
+    pana_copy(p, p->buf + 0x2008, o, 0x4000 - 0x2008);
+    pana_copy(p, p->buf, o + 0x4000 - 0x2008, 0x2008);
+}
+
+static inline unsigned pana_bits(Pana *p, int nbits) {
+    if (!p->vbits) pana_load(p);
+    p->vbits = (p->vbits - (uint32_t)nbits) & 0x1ffff;
+    unsigned byte = p->vbits >> 3 ^ 0x3ff0;
+    return (p->buf[byte] | p->buf[byte + 1] << 8) >> (p->vbits & 7) & ((1u << nbits) - 1);
+}
+
+static void pana_seek(Pana *p, uint64_t bit) {   // (bits from the data's start)
+    p->next = (size_t)(bit >> 17);
+    p->vbits = 0;
+    if (bit & 0x1ffff) {
+        pana_load(p);
+        p->vbits = 0x20000 - (uint32_t)(bit & 0x1ffff);
+    }
+}
+
+static void pana_row(Pana *p, uint16_t *out, int w) {
+    int pred[2] = {0, 0}, nonz[2] = {0, 0}, sh = 0;
+    for (int col = 0; col < w; col++) {
+        int i = col % 14, k = i & 1;
+        if (!i) pred[0] = pred[1] = nonz[0] = nonz[1] = 0;
+        if (i % 3 == 2) sh = 4 >> (3 - pana_bits(p, 2));
+        if (nonz[k]) {
+            int j = (int)pana_bits(p, 8);
+            if (j) {
+                if ((pred[k] -= 0x80 << sh) < 0 || sh == 4) pred[k] &= (1 << sh) - 1;
+                pred[k] += j << sh;
+            }
+        } else if ((nonz[k] = (int)pana_bits(p, 8)) || i > 11) {
+            pred[k] = nonz[k] << 4 | (int)pana_bits(p, 4);
+        }
+        out[col] = (uint16_t)pred[k];
+    }
+}
+
+// The raw samples (raw_w x raw_h) into raw. A row of whole groups is 16 bytes per 14 samples: bands of rows
+// are decoded in parallel (any other row's length depends on its samples: one after the other).
+// Returns 1 if the data is cut off (the samples it does not reach: 0), else 0; -1: out of memory.
+static int pana_decode(const uint8_t *data, size_t len, const ndng_info *in, uint16_t *raw, int nthreads) {
+    int w = in->raw_w, h = in->raw_h, band = w % 14 ? h : 64, nb = (h + band - 1) / band;
+    uint64_t row_bits = (uint64_t)(w / 14) * 128, end = 0, *pend = &end;
+    _Atomic int failed = 0;
+    _Atomic int *pf = &failed;
+    nitro_parallel_n((size_t)nb, nthreads, ^(size_t b) {
+        Pana *p = malloc(sizeof *p);
+        if (!p) {
+            atomic_store(pf, 1);
+            return;
+        }
+        p->d = data + in->pana_off;
+        p->n = len - in->pana_off;
+        int y = (int)b * band, y1 = MIN(h, y + band);
+        pana_seek(p, (uint64_t)y * row_bits);
+        for (; y < y1; y++) pana_row(p, raw + (size_t)y * w, w);
+        if (y1 == h) *pend = ((uint64_t)p->next << 17) - p->vbits;   // where the data ends (bits)
+        free(p);
+    });
+    if (atomic_load(&failed)) return -1;
+    // The camera writes its sensor's defective pixels as 0 (in every picture the same few hundred): each
+    // gets the mean of the samples of its colour around it (5 x 5) that are not 0, as dcraw does. Marked
+    // first (the top bit), so that all of them see the samples as decoded; where the data is cut off they
+    // stay 0.
+    int ay = in->area[0], ax = in->area[1], ah = in->area[2] - ay, aw = in->area[3] - ax, nbz = (ah + 63) / 64;
+    const int *cfa = in->cfa;
+    nitro_parallel_n((size_t)nbz, nthreads, ^(size_t b) {
+        for (int y = (int)b * 64, y1 = MIN(ah, y + 64); y < y1; y++) {
+            uint16_t *row = raw + (size_t)(ay + y) * w + ax;
+            for (int x = 0; x < aw; x++) {
+                if (row[x]) continue;
+                int c = cfa[(y & 1) * 2 + (x & 1)], n = 0, sum = 0;
+                for (int yy = MAX(y - 2, -ay); yy <= y + 2 && ay + yy < h; yy++)
+                    for (int xx = MAX(x - 2, -ax); xx <= x + 2 && ax + xx < w; xx++) {
+                        unsigned v = raw[(size_t)(ay + yy) * w + ax + xx];
+                        if (v && !(v & 0x8000) && cfa[(yy & 1) * 2 + (xx & 1)] == c) n++, sum += (int)v;
+                    }
+                row[x] = (uint16_t)(0x8000 | (n ? sum / n : 0));
+            }
+        }
+    });
+    nitro_parallel_n((size_t)nbz, nthreads, ^(size_t b) {
+        for (int y = (int)b * 64, y1 = MIN(ah, y + 64); y < y1; y++) {
+            uint16_t *row = raw + (size_t)(ay + y) * w + ax;
+            for (int x = 0; x < aw; x++) row[x] &= 0x7fff;
+        }
+    });
+    // the bytes that reach to there (the last block's first part is at its end)
+    uint64_t need = (end + 7) / 8, last = need ? (need - 1) / 0x4000 * 0x4000 : 0, rest = need - last;
+    return len - in->pana_off < last + (rest <= 0x2008 ? 0x4000 - 0x2008 + rest : 0x4000);
+}
+
 static const float xyz_rgb[9] = {0.412453f, 0.357580f, 0.180423f, 0.212671f, 0.715160f,
                                  0.072169f, 0.019334f, 0.119193f, 0.950227f};   // linear sRGB -> XYZ (D65)
 
@@ -875,15 +1038,20 @@ int ndng_decode(const uint8_t *data, size_t len, const ndng_info *in, uint8_t *b
     uint16_t *raw = malloc((size_t)rw * rh * 2);
     if (!raw) return -1;
     // 1. the raw samples
+    int damaged = 0;
+    if (in->pana_off && (damaged = pana_decode(data, len, in, raw, nthreads)) < 0) {
+        free(raw);
+        return -1;
+    }
     _Atomic int failed = 0;
     _Atomic int *pf = &failed;
-    int across = (rw + in->tile_w - 1) / in->tile_w;
+    int across = in->tile_w ? (rw + in->tile_w - 1) / in->tile_w : 1;   // (an RW2: no tiles)
     const ndng_info *pin = in;
     Tiff *pt = &t;
     uint16_t *praw = raw;
     // few long lossless JPEG scans (one strip ...): one after the other, each decoded in parallel
     int par = in->compression == 7 && in->ntiles < 4 && nthreads != 1;
-    nitro_parallel_n((size_t)in->ntiles, par ? 1 : nthreads, ^(size_t i) {
+    if (!in->pana_off) nitro_parallel_n((size_t)in->ntiles, par ? 1 : nthreads, ^(size_t i) {
         Entry eo = {pin->tile_off_type, (uint32_t)pin->ntiles, pin->tile_off_pos, 1};
         Entry ec = {pin->tile_cnt_type, (uint32_t)pin->ntiles, pin->tile_cnt_pos, 1};
         uint64_t off = (uint64_t)tiff_val(pt, eo, (uint32_t)i), cnt = (uint64_t)tiff_val(pt, ec, (uint32_t)i);
@@ -1035,5 +1203,5 @@ int ndng_decode(const uint8_t *data, size_t len, const ndng_info *in, uint8_t *b
     });
     free(bh);
     free(raw);
-    return 0;
+    return damaged;
 }

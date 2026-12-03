@@ -41,6 +41,7 @@
                 <string>com.nikon.nrw-raw-image</string>
                 <string>com.sony.arw-raw-image</string>
                 <string>com.fuji.raw-image</string>
+                <string>com.panasonic.rw2-raw-image</string>
                 <string>com.adobe.raw-image</string>
                 <string>public.svg-image</string>
                 <string>com.autodesk.dxf</string>

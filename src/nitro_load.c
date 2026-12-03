@@ -30,7 +30,7 @@
 // file names
 
 const char *const nv_image_exts[] = {"jpg", "jpeg", "jpe", "jfif", "png", "heic", "heif", "avif", "webp", "tif", "tiff",
-                                     "gif", "bmp", "psd", "psb", "cr2", "nef", "nrw", "arw", "raf", "dng", "jp2", "j2k", "jpf", "jpx", "j2c", "jpc", "jph", "jhc", "jxl", "dcm", "dicom", "dic", "pcx", NULL};
+                                     "gif", "bmp", "psd", "psb", "cr2", "nef", "nrw", "arw", "raf", "rw2", "dng", "jp2", "j2k", "jpf", "jpx", "j2c", "jpc", "jph", "jhc", "jxl", "dcm", "dicom", "dic", "pcx", NULL};
 
 static int lower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 
@@ -342,7 +342,9 @@ int nv_decode(uint8_t *data, size_t *len, int raw_orientation, int raw_read, con
             b = bgra_buffer(dec, img, di.width, di.height, cap);
             img->ev3 = dec->dng_ev3;
             di.ev = img->ev3 / 3.0f;
-            if (b && !ndng_decode(data, n, &di, b, img->pitch[0], dec->threads)) {
+            int r = b ? ndng_decode(data, n, &di, b, img->pitch[0], dec->threads) : -1;
+            if (r >= 0) {
+                img->damaged = r;
                 img->orientation = di.orientation;
                 img->mode = NV_MODE_NITRODNG;
                 *buf = b;

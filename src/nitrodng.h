@@ -11,6 +11,11 @@
 // raw converter's defaults without noise reduction or lens corrections (OpcodeLists).
 // Not handled (returns an error): linear (demosaiced) DNGs, other CFA layouts, lossy
 // JPEG / deflate compression, floating point data.
+//
+// Panasonic's RW2 (raw format 4: 12-bit samples, 14 to a 128-bit packet, as dcraw reads them) is
+// developed the same way: its sensor tags give the levels, the camera's white balance and the
+// crop; it has no colour matrix, one (the DC-GX9's) serves every camera. Other RW2 formats
+// return an error (nitrojpeg shows the 1920-pixel JPEG in the file).
 #ifndef NITRODNG_H
 #define NITRODNG_H
 
@@ -36,13 +41,15 @@ typedef struct {
     float exposure;                  // BaselineExposure (stops)
     const uint8_t *lin;              // LinearizationTable (SHORTs) and its length
     int lin_n;
+    uint32_t pana_off;               // an RW2: where its raw data starts (0: a DNG)
 } ndng_info;
 
 // Parses the TIFF / DNG structure. Returns 0 if nitrodng can develop the raw image.
 int ndng_read_info(const uint8_t *data, size_t len, ndng_info *info);
 
 // Develops it into 8-bit sRGB pixels, B G R X order (width x height, pitch bytes per row).
-// nthreads 1: on the calling thread, else in parallel. Returns 0 on success.
+// nthreads 1: on the calling thread, else in parallel. Returns 0 on success, 1: an RW2 whose data is cut
+// off (developed as far as it goes, the rest black), -1: failed.
 int ndng_decode(const uint8_t *data, size_t len, const ndng_info *info, uint8_t *bgrx, size_t pitch, int nthreads);
 
 // ---------------------------------------------------------------------------

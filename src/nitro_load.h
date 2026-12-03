@@ -110,7 +110,7 @@ typedef struct {
 static inline int nv_frame_for(int want, int frames) { return want < 0 || frames < 1 ? 0 : want >= frames ? frames - 1 : want; }
 
 // Decodes data (as nv_read_image read it; a camera raw's or DNG's embedded JPEG is moved to its
-// start, *len shortened) with our decoders: DNG, JPEG, PNG, PSD, HEIC, AVIF (NV_DAV1D), WebP, TIFF,
+// start, *len shortened) with our decoders: DNG and Panasonic RW2, JPEG, PNG, PSD, HEIC, AVIF (NV_DAV1D), WebP, TIFF,
 // JPEG 2000 (one beyond max_tex: at half, a quarter ... of its size), JPEG XL, DICOM (the frame dec->frame), PCX.
 // Returns 0: decoded, *img describes the pixels in *buf (from dec->get, *cap its size); 1: not
 // one of ours, or a file they cannot decode (img->error says which; img->orientation may be known
