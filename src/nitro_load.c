@@ -138,6 +138,37 @@ static int pread_all(FILE *f, void *buf, size_t n, uint64_t off) {
     return read_all(f, buf, n);
 }
 
+// The header of a camera raw file's own JPEG (at eoff of the n bytes at b; beyond them read from f, if not NULL):
+// 0 if it is one.
+static int embedded_info(FILE *f, const uint8_t *b, size_t n, size_t eoff, nj_info *ji) {
+    uint8_t *jb = NULL;
+    const uint8_t *jp = b + eoff;
+    size_t jn = eoff < n ? n - eoff : 0;
+    if (jn < 65536 && f) {   // the JPEG's header lies beyond what was read: read it
+        jb = malloc(65536 + PAD);
+        if (!jb) return -1;
+        jn = pread_all(f, jb, 65536, eoff) ? 0 : 65536;
+        memset(jb + jn, 0, PAD);
+        jp = jb;
+    }
+    int r = jn ? nj_read_info(jp, jn, ji) : -1;
+    free(jb);
+    return r;
+}
+
+// Whether a file's raw image is developed (nitrodng: a DNG, RW2 or ARW; *di its info): not an ARW whose own JPEG
+// is nearly as large (the newer Sonys store a full-size one: quicker, and the camera's look). f as above.
+static int develop_raw(FILE *f, const uint8_t *b, size_t n, ndng_info *di) {
+    if (ndng_read_info(b, n, di)) return 0;
+    if (di->kind != NDNG_ARW) return 1;
+    size_t eoff, esize;
+    int o;
+    nj_info ji;
+    if (nj_find_embedded(b, n, &eoff, &esize, &o) || embedded_info(f, b, n, eoff, &ji)) return 1;
+    int jl = ji.width > ji.height ? ji.width : ji.height, rl = di->width > di->height ? di->width : di->height;
+    return (int64_t)jl * 10 < (int64_t)rl * 9;   // (its long side less than 90 %: a 1616 x 1080 one)
+}
+
 uint8_t *nv_read_file(const char *path, size_t *len) {
     FILE *f = open_rb(path);
     if (!f) return NULL;
@@ -211,9 +242,11 @@ uint8_t *nv_read_raw_jpeg(const char *path, size_t *len, int *orientation) {
     uint8_t *out = NULL;
     int64_t sz = file_size(f);
     size_t cap = 1 << 20;   // (Nikon puts the SubIFD directories after the maker notes: ~270 KB in)
-    uint8_t *hdr = malloc(cap);
+    uint8_t *hdr = malloc(cap + PAD);
     size_t n = hdr ? fread(hdr, 1, cap, f) : 0, off, size;
-    if (n > 0 && sz > 0 && !nj_find_embedded(hdr, n, &off, &size, orientation) && off < (uint64_t)sz &&
+    if (hdr) memset(hdr + n, 0, PAD);
+    ndng_info di;   // (an ARW with a small JPEG: nitrodng develops it, the whole file is read)
+    if (n > 0 && sz > 0 && !develop_raw(f, hdr, n, &di) && !nj_find_embedded(hdr, n, &off, &size, orientation) && off < (uint64_t)sz &&
         size <= (uint64_t)sz - off && size < ((size_t)1 << 31) && (out = malloc(size + PAD))) {
         if (!pread_all(f, out, size, off)) {
             memset(out + size, 0, PAD);
@@ -242,6 +275,7 @@ uint8_t *nv_read_image(const char *path, size_t *len, int max_tex, int *raw_orie
         }
     }
     int orient = 0;   // a camera raw (CR2, NEF ...) shows its full-size JPEG (nitrojpeg finds it): only that is read
+                      // (an ARW with a small one: the whole file, developed by nitrodng)
     if (!data && (data = nv_read_raw_jpeg(path, len, &orient))) {
         *raw_orientation = orient;   // (0: the JPEG's own, RAF)
         *raw_read = 1;
@@ -336,8 +370,8 @@ int nv_decode(uint8_t *data, size_t *len, int raw_orientation, int raw_read, con
     *buf = NULL;
     *cap = 0;
     npcx_info pcx;   // a PCX (below)
-    ndng_info di;   // a DNG: its raw image developed by nitrodng (else its largest preview below)
-    if (!raw_read && !ndng_read_info(data, n, &di)) {
+    ndng_info di;   // a DNG / RW2 / ARW: its raw image developed by nitrodng (else its largest JPEG below)
+    if (!raw_read && develop_raw(NULL, data, n, &di)) {
         if ((di.width > mt || di.height > mt) && di.width / 2 <= mt && di.height / 2 <= mt) ndng_half(&di);   // (an S1R's 187 MP)
         if (di.width <= mt && di.height <= mt) {
             b = bgra_buffer(dec, img, di.width, di.height, cap);
@@ -689,26 +723,18 @@ int nv_image_size_from_file(const char *path, double *w, double *h) {
     }
     size_t n = fread(b, 1, 1 << 20, f);
     memset(b + n, 0, PAD);
-    ndng_info di;   // a DNG: its developed raw image
+    ndng_info di;   // a DNG / RW2 / ARW: its developed raw image
     nw_info wi;     // WebP (its VP8 chunk may go on beyond what was read)
     nj_info ji;
     np_info pi;
     size_t eoff, esize;
     int raw_orientation, ok = 0, o = 1;
-    if (!ndng_read_info(b, n, &di)) {
+    if (develop_raw(f, b, n, &di)) {
         *w = di.width; *h = di.height; o = di.orientation; ok = 1;
     } else if (!nw_read_info(b, n, &wi)) {
         *w = wi.width; *h = wi.height; o = wi.orientation; ok = 1;
     } else if (!nj_find_embedded(b, n, &eoff, &esize, &raw_orientation)) {   // camera raw (CR2, NEF ...): its JPEG's header
-        uint8_t jb[65536 + PAD];
-        const uint8_t *jp = b + eoff;
-        size_t jn = eoff < n ? n - eoff : 0;
-        if (jn < 65536) {   // the JPEG's header lies beyond what was read: read it
-            jn = pread_all(f, jb, 65536, eoff) ? 0 : 65536;
-            memset(jb + jn, 0, PAD);
-            jp = jb;
-        }
-        if (!nj_read_info(jp, jn, &ji)) {
+        if (!embedded_info(f, b, n, eoff, &ji)) {
             *w = ji.width; *h = ji.height; o = raw_orientation ? raw_orientation : ji.orientation; ok = 1;   // (RAF: the JPEG's own)
         }
     }

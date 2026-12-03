@@ -17,13 +17,22 @@
 // the levels, the camera's white balance and the crop; it has no colour matrix, one (the DC-GX9's)
 // serves every camera. Other RW2 formats return an error (nitrojpeg shows the 1920-pixel JPEG in the
 // file).
+//
+// So is a Sony ARW of the "compressed RAW" (one byte a sample: 16 samples of a colour in 16 bytes, then the
+// file's tone curve; the cameras' usual raw), as dcraw and rawspeed read it: the levels and the camera's white
+// balance from its encrypted SR2 directory, one colour matrix for every camera. Sony's other raw kinds
+// (uncompressed, lossless) return an error. The older cameras store only a 1616 x 1080 JPEG, some newer ones a
+// full-size one: kind tells the caller it may prefer that.
 #ifndef NITRODNG_H
 #define NITRODNG_H
 
 #include <stddef.h>
 #include <stdint.h>
 
+enum { NDNG_DNG, NDNG_RW2, NDNG_ARW };
+
 typedef struct {
+    int kind;            // NDNG_DNG, NDNG_RW2 or NDNG_ARW
     int width, height;   // the developed image (the default crop), before rotation
     int orientation;     // EXIF-style 1..8
     float ev;            // exposure correction in stops: set by the caller after ndng_read_info (0: none)
@@ -43,8 +52,9 @@ typedef struct {
     float exposure;                  // BaselineExposure (stops)
     const uint8_t *lin;              // LinearizationTable (SHORTs) and its length
     int lin_n;
-    uint32_t pana_off;               // an RW2: where its raw data starts (0: a DNG), its raw format (4 .. 8)
+    uint32_t raw_off;                // an RW2 / ARW: where its raw data starts; an RW2's raw format (4 .. 8)
     int pana_fmt;
+    uint16_t sony_knee[4];           // an ARW: its tone curve's knees (SubIFD tag 0x7010)
 } ndng_info;
 
 // Parses the TIFF / DNG structure. Returns 0 if nitrodng can develop the raw image.

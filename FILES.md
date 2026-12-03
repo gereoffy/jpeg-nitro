@@ -9,7 +9,7 @@
 - `nitrohevc.c/.h`: our optional HEVC intra decoder (`NITROHEVC=1`)
 - `nitroavif.c/.h`: AVIF (AV1 through dav1d, our color conversion)
 - `heif.h`: the HEIF structure, shared by nitroheic and nitroavif
-- `nitrodng.c/.h`: DNG and Panasonic RW2 raw development (lossless JPEG, demosaicing, color)
+- `nitrodng.c/.h`: DNG, Panasonic RW2 and Sony ARW raw development (lossless JPEG, demosaicing, color)
 - `nitrowebp.c/.h`: lossy WebP (VP8) decoder
 - `nitrotiff.c/.h`: TIFF decoder (strips / tiles in parallel)
 - `tiff.h`: reading TIFF directories, shared by nitrotiff, nitrodng, nitrojpeg (raw files, EXIF), nitropng and nitrowebp

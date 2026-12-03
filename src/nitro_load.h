@@ -45,7 +45,8 @@ uint8_t *nv_read_psd_merged(const char *path, size_t *len);
 // Camera raw files by their extension (CR2, NEF, NRW, ARW, RAF): reads only the start (the TIFF
 // directories) and the full-size JPEG nitrojpeg finds there, not the raw data (most of the 10-30
 // MB); with the 64-byte padding. *orientation: the raw file's (0: the JPEG's own, RAF). NULL if
-// it is not such a file or there is no such JPEG (the caller reads it all).
+// it is not such a file, there is no such JPEG, or nitrodng develops its raw image (an ARW whose JPEG is
+// only 1616 x 1080): the caller reads it all.
 uint8_t *nv_read_raw_jpeg(const char *path, size_t *len, int *orientation);
 
 // What a viewer decodes: a PSD's merged image, a camera raw's JPEG (*raw_read = 1, *raw_orientation:

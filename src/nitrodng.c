@@ -135,8 +135,8 @@ static int rw2_info(const uint8_t *data, size_t len, ndng_info *in) {
     if (fmt >= 5 && fmt <= 7 && in->raw_w % np) return -1;
     if (fmt == 8 && pana8_check(&t, ifd0, in)) return -1;
     in->pana_fmt = fmt;
-    in->pana_off = (uint32_t)tiff_u32(&t, tag(&t, ifd0, 0x118), 0);
-    if (!in->pana_off || in->pana_off >= len) return -1;
+    in->raw_off = (uint32_t)tiff_u32(&t, tag(&t, ifd0, 0x118), 0);
+    if (!in->raw_off || in->raw_off >= len) return -1;
     in->area[0] = V(0x04);   // the sensor's borders: top, left, bottom, right
     in->area[1] = V(0x05);
     in->area[2] = V(0x06);
@@ -161,7 +161,107 @@ static int rw2_info(const uint8_t *data, size_t len, ndng_info *in) {
     in->exposure = g_pana_exposure;
     int o = V(0x112);
     in->orientation = o >= 1 && o <= 8 ? o : 1;
+    in->kind = NDNG_RW2;
     #undef V
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Sony ARW: a TIFF file, IFD0 the camera's JPEG, its SubIFD the raw image; the sensor's levels and the white
+// balance in the SR2 directory, encrypted
+
+// No colour matrix in the file (SR2's is one for the camera's JPEGs): Adobe's for the ILCE-6300 (as LibRaw lists
+// it) serves every camera, XYZ -> camera like a DNG's ColorMatrix.
+static const float g_sony_xyz[9] = {0.5973f, -0.1695f, -0.0419f, -0.3826f, 1.1797f, 0.2293f, -0.0639f, 0.1398f, 0.5789f};
+static const float g_sony_exposure = 0.3f;   // (the raw pictures as bright as the camera's JPEGs, in the mean of six)
+
+static uint32_t val32(const Tiff *t, Entry e) {   // a 4-byte value (a LONG, or 4 BYTEs)
+    return e.found && (uint64_t)tiff_type_size[e.type] * e.count == 4 ? t32(t, e.pos) : 0;
+}
+
+// The SR2 directory (IFD0's tag 0xC634 -> the SR2Private directory: 0x7200 its offset, 0x7201 its length, 0x7221
+// the key), decrypted into a copy of the file's first bytes up to its end (its offsets are the file's): NULL if
+// there is none. The key drives a stream of words (as dcraw's sony_decrypt makes it) XORed onto the data's.
+static uint8_t *sony_sr2(const Tiff *t, uint32_t ifd0, size_t *n, uint32_t *ifd) {
+    uint32_t priv = val32(t, tag(t, ifd0, 0xC634));
+    uint32_t off = val32(t, tag(t, priv, 0x7200)), cnt = val32(t, tag(t, priv, 0x7201)), key = val32(t, tag(t, priv, 0x7221));
+    if (!priv || !off || cnt < 14 || off > t->len || cnt > t->len - off || off + (uint64_t)cnt > (1u << 22)) return NULL;
+    uint8_t *b = calloc((size_t)off + cnt, 1);
+    if (!b) return NULL;
+    memcpy(b + off, t->d + off, cnt);
+    uint32_t pad[128];
+    for (int i = 0; i < 4; i++) pad[i] = key = key * 48828125u + 1;
+    pad[3] = pad[3] << 1 | (pad[0] ^ pad[2]) >> 31;
+    for (int i = 4; i < 127; i++) pad[i] = (pad[i - 4] ^ pad[i - 2]) << 1 | (pad[i - 3] ^ pad[i - 1]) >> 31;
+    uint8_t *q = b + off;
+    for (uint32_t w = 0, p = 128; w < cnt / 4; w++, p++, q += 4) {   // (big-endian words)
+        uint32_t s = pad[(p - 1) & 127] = pad[p & 127] ^ pad[(p + 64) & 127];
+        q[0] ^= (uint8_t)(s >> 24);
+        q[1] ^= (uint8_t)(s >> 16);
+        q[2] ^= (uint8_t)(s >> 8);
+        q[3] ^= (uint8_t)s;
+    }
+    *n = (size_t)off + cnt;
+    *ifd = off;
+    return b;
+}
+
+// The "compressed RAW" (SubIFD compression 32767, a byte per sample, the tone curve tag 0x7010) of a Sony.
+static int arw_info(const uint8_t *data, size_t len, ndng_info *in) {
+    Tiff t = {data, len, data[0] == 'I'};
+    uint32_t ifd0 = t32(&t, 4), sub = tiff_u32(&t, tag(&t, ifd0, 0x14A), 0);
+    Entry make = tag(&t, ifd0, 0x10F), so = tag(&t, sub, 0x111), sc = tag(&t, sub, 0x117), knee = tag(&t, sub, 0x7010);
+    if (!make.found || make.count < 4 || memcmp(data + make.pos, "SONY", 4) || !sub) return -1;
+    #define V(TAG) ival(&t, tag(&t, sub, TAG), 0)
+    in->raw_w = V(0x100);
+    in->raw_h = V(0x101);
+    // rows of whole 32-sample groups, one strip of a byte per sample
+    if (V(0x103) != 32767 || in->raw_w < 64 || in->raw_h < 16 || in->raw_w > 65535 || in->raw_h > 65535 || in->raw_w % 32 ||
+        so.count != 1 || sc.count != 1 || tiff_u32(&t, sc, 0) != (uint64_t)in->raw_w * in->raw_h || knee.count != 4)
+        return -1;
+    in->raw_off = tiff_u32(&t, so, 0);   // (it may lie beyond a header: ndng_decode checks)
+    for (int i = 0; i < 4; i++) in->sony_knee[i] = (uint16_t)tiff_u32(&t, knee, (uint32_t)i);
+    Entry pat = tag(&t, sub, 0x828E);
+    int seen[3] = {0};
+    for (int i = 0; i < 4; i++) {
+        in->cfa[i] = pat.count == 4 ? ival(&t, pat, (uint32_t)i) : -1;
+        if (in->cfa[i] < 0 || in->cfa[i] > 2) return -1;
+        seen[in->cfa[i]]++;
+    }
+    if (!in->raw_off || seen[0] != 1 || seen[1] != 2 || seen[2] != 1) return -1;
+    #undef V
+    // the sensor's columns are fewer than the groups hold: the last ones are copies (24 on an ILCE-6300, 30 on an
+    // ILCE-5000), the last group is left out
+    in->area[2] = in->crop[3] = in->height = in->raw_h;
+    in->area[3] = in->crop[2] = in->width = in->raw_w - 32;
+    in->compression = 32767;
+    in->bps = 14;
+    // levels, white balance (SR2: the newer cameras' tags, else the older ones'; levels as the tone curve gives them)
+    size_t n;
+    uint32_t ifd;
+    uint8_t *sr2 = sony_sr2(&t, ifd0, &n, &ifd);
+    if (!sr2) return -1;
+    Tiff s = {sr2, n, t.le};
+    Entry bl = tag(&s, ifd, 0x7310), wl = tag(&s, ifd, 0x787F), wb = tag(&s, ifd, 0x7313);
+    if (!bl.found) bl = tag(&s, ifd, 0x7300);
+    int rggb = wb.found, lv[4], g[4];   // (R G G B, or 0x7303's G R B G)
+    if (!rggb) wb = tag(&s, ifd, 0x7303);
+    for (int i = 0; i < 4; i++) {
+        lv[i] = bl.count == 4 ? ival(&s, bl, (uint32_t)i) : 512;
+        g[i] = wb.count == 4 ? ival(&s, wb, (uint32_t)i) : 0;
+    }
+    float white = wl.found ? (float)ival(&s, wl, 0) : 16300;
+    free(sr2);
+    int gain[3] = {rggb ? g[0] : g[1], rggb ? g[1] : g[0], rggb ? g[3] : g[2]};   // red, green, blue
+    int lvc[3] = {lv[0], (lv[1] + lv[2]) / 2, lv[3]};
+    for (int i = 0; i < 4; i++) in->black[i] = (float)lvc[in->cfa[i]];
+    in->white = white > lvc[1] ? white : 16300;
+    for (int c = 0; c < 3; c++) in->neutral[c] = gain[0] > 0 && gain[1] > 0 && gain[2] > 0 ? (float)gain[1] / (float)gain[c] : 1;
+    memcpy(in->cam_xyz, g_sony_xyz, sizeof in->cam_xyz);
+    in->exposure = g_sony_exposure;
+    int o = ival(&t, tag(&t, ifd0, 0x112), 0);
+    in->orientation = o >= 1 && o <= 8 ? o : 1;
+    in->kind = NDNG_ARW;
     return 0;
 }
 
@@ -172,7 +272,7 @@ int ndng_read_info(const uint8_t *data, size_t len, ndng_info *info) {
     Tiff t = {data, len, data[0] == 'I'};
     if (t16(&t, 2) != 42) return -1;
     uint32_t ifd0 = t32(&t, 4);
-    if (!tag(&t, ifd0, 0xC612).found) return -1;   // DNGVersion: a DNG
+    if (!tag(&t, ifd0, 0xC612).found) return arw_info(data, len, info);   // DNGVersion: a DNG (else a Sony ARW?)
     // the raw image: the directory (IFD0 or a SubIFD) with NewSubfileType 0
     uint32_t raw = 0;
     if (!tag(&t, ifd0, 0xFE).found || tiff_val(&t, tag(&t, ifd0, 0xFE), 0) == 0) raw = ifd0;
@@ -1087,8 +1187,8 @@ static int pana4_decode(const uint8_t *data, size_t len, const ndng_info *in, ui
             atomic_store(pf, 1);
             return;
         }
-        p->d = data + in->pana_off;
-        p->n = len - in->pana_off;
+        p->d = data + in->raw_off;
+        p->n = len - in->raw_off;
         int y = (int)b * band, y1 = MIN(h, y + band);
         pana_seek(p, (uint64_t)y * row_bits);
         for (; y < y1; y++) pana_row(p, raw + (size_t)y * w, w);
@@ -1123,7 +1223,7 @@ static int pana4_decode(const uint8_t *data, size_t len, const ndng_info *in, ui
             for (int x = 0; x < aw; x++) row[x] &= 0x7fff;
         }
     });
-    return len - in->pana_off < pana_rotated_end((end + 7) / 8);
+    return len - in->raw_off < pana_rotated_end((end + 7) / 8);
 }
 
 static inline uint64_t pana_le64(const uint8_t *p) {
@@ -1191,8 +1291,8 @@ static void pana6_packet(const uint8_t *q, int bps, uint16_t *out) {
 }
 
 static int pana_packets(const uint8_t *data, size_t len, const ndng_info *in, uint16_t *raw, int nthreads) {
-    const uint8_t *d = data + in->pana_off;
-    size_t n = len - in->pana_off;
+    const uint8_t *d = data + in->raw_off;
+    size_t n = len - in->raw_off;
     int fmt = in->pana_fmt, bps = in->bps, w = in->raw_w, h = in->raw_h, rotated = fmt == 5;
     int np = fmt == 6 ? (bps == 14 ? 11 : 14) : 128 / bps;
     uint64_t per_row = (uint64_t)(w / np);
@@ -1360,6 +1460,55 @@ static int pana_decode(const uint8_t *data, size_t len, const ndng_info *in, uin
            in->pana_fmt == 8 ? pana8_decode(data, len, in, raw, nthreads) : pana_packets(data, len, in, raw, nthreads);
 }
 
+// Sony's compressed RAW (dcraw's and rawspeed's ARW2): rows of groups of 32 samples, a group the 16 samples of its
+// even columns in 16 bytes, then those of its odd ones. 16 bytes from the lowest bit up: the 11-bit largest and
+// smallest sample, their places (4 bits each), the other 14 as 7-bit steps above the smallest (scaled by 2, 4, 8
+// or 16 when the range needs it). An 11-bit sample doubled is the index of the tone curve, which gives the sample.
+static void sony_block(const uint8_t *s, const uint16_t *curve, uint16_t *out) {   // into out[0], out[2] .. out[30]
+    uint64_t lo = pana_le64(s), hi = pana_le64(s + 8);
+    int max = (int)(lo & 0x7ff), min = (int)(lo >> 11 & 0x7ff), imax = (int)(lo >> 22 & 15), imin = (int)(lo >> 26 & 15);
+    int sh = 0;
+    while (sh < 4 && 0x80 << sh <= max - min) sh++;
+    for (int i = 0, at = 30; i < 16; i++) {
+        int v;
+        if (i == imax) {
+            v = max;
+        } else if (i == imin) {
+            v = min;
+        } else {
+            v = ((at <= 121 ? (int)pana_bits128(lo, hi, at, 7) : 0) << sh) + min;   // (imax = imin: a 15th, none)
+            v = v > 0x7ff ? 0x7ff : v;
+            at += 7;
+        }
+        out[2 * i] = curve[v << 1];
+    }
+}
+
+// The raw samples of an ARW (raw: zeros), bands of rows in parallel. Returns 1 if the data is cut off, else 0.
+static int sony_decode(const uint8_t *data, size_t len, const ndng_info *in, uint16_t *raw, int nthreads) {
+    // the tone curve (tag 0x7010: four knees of a 14-bit scale): up to the first knee the index itself, then
+    // from each knee on steps twice as large as before
+    unsigned knee[6] = {0, 0, 0, 0, 0, 4095};
+    for (int i = 0; i < 4; i++) knee[i + 1] = in->sony_knee[i] >> 2 & 0xfff;
+    uint16_t curve[4096];
+    for (int j = 0; j < 4096; j++) curve[j] = (uint16_t)j;
+    for (int i = 0; i < 5; i++)
+        for (unsigned j = knee[i] + 1; j <= knee[i + 1]; j++) curve[j] = (uint16_t)(curve[j - 1] + (1 << i));
+    const uint8_t *d = data + in->raw_off;
+    size_t n = len - in->raw_off;
+    int w = in->raw_w, h = in->raw_h;
+    const uint16_t *pc = curve;
+    nitro_parallel_n((size_t)(h + PANA_BAND - 1) / PANA_BAND, nthreads, ^(size_t b) {
+        for (int y = (int)b * PANA_BAND, y1 = MIN(h, y + PANA_BAND); y < y1; y++)
+            for (int x = 0; x < w; x += 16) {
+                size_t at = (size_t)y * w + x;
+                if (at + 16 > n) return;   // (cut off: the rest stays 0)
+                sony_block(d + at, pc, raw + at - (x & 16) + (x >> 4 & 1));
+            }
+    });
+    return (uint64_t)w * h > n;
+}
+
 static const float xyz_rgb[9] = {0.412453f, 0.357580f, 0.180423f, 0.212671f, 0.715160f,
                                  0.072169f, 0.019334f, 0.119193f, 0.950227f};   // linear sRGB -> XYZ (D65)
 
@@ -1367,23 +1516,28 @@ int ndng_decode(const uint8_t *data, size_t len, const ndng_info *in, uint8_t *b
                 int *nbands) {
     Tiff t = {data, len, !in->big_endian};
     int rw = in->raw_w, rh = in->raw_h;
-    uint16_t *raw = in->pana_off ? calloc((size_t)rw * rh, 2) : malloc((size_t)rw * rh * 2);
+    if (in->kind == NDNG_ARW && in->raw_off >= len) return -1;   // (no raw data: the caller shows the JPEG)
+    uint16_t *raw = in->kind != NDNG_DNG ? calloc((size_t)rw * rh, 2) : malloc((size_t)rw * rh * 2);
     if (!raw) return -1;
     // 1. the raw samples
     int damaged = 0, pieces = 1;
-    if (in->pana_off && (damaged = pana_decode(data, len, in, raw, nthreads, &pieces)) < 0) {
+    if (in->kind == NDNG_RW2 && (damaged = pana_decode(data, len, in, raw, nthreads, &pieces)) < 0) {
         free(raw);
         return -1;
     }
+    if (in->kind == NDNG_ARW) {
+        damaged = sony_decode(data, len, in, raw, nthreads);
+        pieces = (rh + PANA_BAND - 1) / PANA_BAND;
+    }
     _Atomic int failed = 0, parts = 0;   // (parts: the DNG's tiles, or the pieces its few long scans were cut into)
     _Atomic int *pf = &failed, *pparts = &parts;
-    int across = in->tile_w ? (rw + in->tile_w - 1) / in->tile_w : 1;   // (an RW2: no tiles)
+    int across = in->tile_w ? (rw + in->tile_w - 1) / in->tile_w : 1;   // (an RW2 / ARW: no tiles)
     const ndng_info *pin = in;
     Tiff *pt = &t;
     uint16_t *praw = raw;
     // few long lossless JPEG scans (one strip ...): one after the other, each decoded in parallel
     int par = in->compression == 7 && in->ntiles < 4 && nthreads != 1;
-    if (!in->pana_off) nitro_parallel_n((size_t)in->ntiles, par ? 1 : nthreads, ^(size_t i) {
+    if (in->kind == NDNG_DNG) nitro_parallel_n((size_t)in->ntiles, par ? 1 : nthreads, ^(size_t i) {
         Entry eo = {pin->tile_off_type, (uint32_t)pin->ntiles, pin->tile_off_pos, 1};
         Entry ec = {pin->tile_cnt_type, (uint32_t)pin->ntiles, pin->tile_cnt_pos, 1};
         uint64_t off = (uint64_t)tiff_val(pt, eo, (uint32_t)i), cnt = (uint64_t)tiff_val(pt, ec, (uint32_t)i);
@@ -1430,7 +1584,7 @@ int ndng_decode(const uint8_t *data, size_t len, const ndng_info *in, uint8_t *b
         free(raw);
         return -1;
     }
-    if (nbands) *nbands = in->pana_off ? pieces : MAX(1, atomic_load(&parts));
+    if (nbands) *nbands = in->kind != NDNG_DNG ? pieces : MAX(1, atomic_load(&parts));
     // 2. colour: camera -> linear sRGB (rows normalised so white stays white), white balance
     double cam_rgb[9], rgb_cam[9];
     for (int i = 0; i < 3; i++) {
