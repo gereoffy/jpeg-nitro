@@ -206,7 +206,10 @@ static uint8_t *sony_sr2(const Tiff *t, uint32_t ifd0, size_t *n, uint32_t *ifd)
     return b;
 }
 
-// The "compressed RAW" (SubIFD compression 32767, a byte per sample, the tone curve tag 0x7010) of a Sony.
+// A Sony's raw image in one strip, by the SubIFD's compression and the strip's bytes a sample: the "compressed RAW"
+// (32767, a byte per sample and the tone curve tag 0x7010), the uncompressed of the newer cameras (1, two bytes,
+// little-endian) and of the older ones (32767, 12 bits packed: the A900's). Not the A100 - A350's ARW 1 (32767,
+// Huffman-coded) or the lossless ones (JPEG tiles).
 static int arw_info(const uint8_t *data, size_t len, ndng_info *in) {
     Tiff t = {data, len, data[0] == 'I'};
     uint32_t ifd0 = t32(&t, 4), sub = tiff_u32(&t, tag(&t, ifd0, 0x14A), 0);
@@ -215,9 +218,12 @@ static int arw_info(const uint8_t *data, size_t len, ndng_info *in) {
     #define V(TAG) ival(&t, tag(&t, sub, TAG), 0)
     in->raw_w = V(0x100);
     in->raw_h = V(0x101);
-    // rows of whole 32-sample groups, one strip of a byte per sample
-    if (V(0x103) != 32767 || in->raw_w < 64 || in->raw_h < 16 || in->raw_w > 65535 || in->raw_h > 65535 || in->raw_w % 32 ||
-        so.count != 1 || sc.count != 1 || tiff_u32(&t, sc, 0) != (uint64_t)in->raw_w * in->raw_h || knee.count != 4)
+    // rows of whole 32-sample groups, one strip
+    uint64_t px = (uint64_t)in->raw_w * in->raw_h, bytes = tiff_u32(&t, sc, 0);
+    int comp = V(0x103);
+    in->sony_fmt = comp == 32767 && bytes == px ? 0 : comp == 1 && bytes == 2 * px ? 1 : comp == 32767 && bytes * 2 == px * 3 ? 2 : -1;
+    if (in->sony_fmt < 0 || in->raw_w < 64 || in->raw_h < 16 || in->raw_w > 65535 || in->raw_h > 65535 || in->raw_w % 32 ||
+        so.count != 1 || sc.count != 1 || (in->sony_fmt == 0 && knee.count != 4))
         return -1;
     in->raw_off = tiff_u32(&t, so, 0);   // (it may lie beyond a header: ndng_decode checks)
     for (int i = 0; i < 4; i++) in->sony_knee[i] = (uint16_t)tiff_u32(&t, knee, (uint32_t)i);
@@ -1486,6 +1492,26 @@ static void sony_block(const uint8_t *s, const uint16_t *curve, uint16_t *out) {
 
 // The raw samples of an ARW (raw: zeros), bands of rows in parallel. Returns 1 if the data is cut off, else 0.
 static int sony_decode(const uint8_t *data, size_t len, const ndng_info *in, uint16_t *raw, int nthreads) {
+    if (in->sony_fmt) {   // uncompressed: 16-bit samples, or 12-bit ones packed from the lowest bit up (x 4: the levels' scale)
+        const uint8_t *d = data + in->raw_off;
+        size_t n = len - in->raw_off, row = in->sony_fmt == 1 ? (size_t)in->raw_w * 2 : (size_t)in->raw_w * 3 / 2;
+        int w = in->raw_w, h = in->raw_h, fmt = in->sony_fmt;
+        nitro_parallel_n((size_t)(h + PANA_BAND - 1) / PANA_BAND, nthreads, ^(size_t b) {
+            for (int y = (int)b * PANA_BAND, y1 = MIN(h, y + PANA_BAND); y < y1; y++) {
+                const uint8_t *s = d + (size_t)y * row;
+                uint16_t *o = raw + (size_t)y * w;
+                if ((size_t)(y + 1) * row > n) return;   // (cut off: the rest stays 0)
+                if (fmt == 1)
+                    for (int x = 0; x < w; x++) o[x] = (uint16_t)(s[2 * x] | s[2 * x + 1] << 8);
+                else
+                    for (int x = 0; x < w; x += 2, s += 3) {
+                        o[x] = (uint16_t)((s[0] | (s[1] & 15) << 8) << 2);
+                        o[x + 1] = (uint16_t)((s[1] >> 4 | s[2] << 4) << 2);
+                    }
+            }
+        });
+        return (uint64_t)h * row > n;
+    }
     // the tone curve (tag 0x7010: four knees of a 14-bit scale): up to the first knee the index itself, then
     // from each knee on steps twice as large as before
     unsigned knee[6] = {0, 0, 0, 0, 0, 4095};

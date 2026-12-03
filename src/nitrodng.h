@@ -20,9 +20,10 @@
 //
 // So is a Sony ARW of the "compressed RAW" (one byte a sample: 16 samples of a colour in 16 bytes, then the
 // file's tone curve; the cameras' usual raw), as dcraw and rawspeed read it: the levels and the camera's white
-// balance from its encrypted SR2 directory, one colour matrix for every camera. Sony's other raw kinds
-// (uncompressed, lossless) return an error. The older cameras store only a 1616 x 1080 JPEG, some newer ones a
-// full-size one: kind tells the caller it may prefer that.
+// balance from its encrypted SR2 directory, one colour matrix for every camera; the uncompressed ones too (16-bit,
+// or the older cameras' 12-bit packed). The lossless ARWs (JPEG tiles) and the A100 - A350's ARW 1 return an
+// error. The older cameras store only a 1616 x 1080 JPEG, the newer ones a full-size one: kind tells the caller it
+// may prefer that.
 #ifndef NITRODNG_H
 #define NITRODNG_H
 
@@ -54,7 +55,8 @@ typedef struct {
     int lin_n;
     uint32_t raw_off;                // an RW2 / ARW: where its raw data starts; an RW2's raw format (4 .. 8)
     int pana_fmt;
-    uint16_t sony_knee[4];           // an ARW: its tone curve's knees (SubIFD tag 0x7010)
+    int sony_fmt;                    // an ARW: 0 compressed (a byte a sample), 1 16-bit, 2 12-bit packed
+    uint16_t sony_knee[4];           // its tone curve's knees (SubIFD tag 0x7010; compressed)
 } ndng_info;
 
 // Parses the TIFF / DNG structure. Returns 0 if nitrodng can develop the raw image.
