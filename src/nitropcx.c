@@ -199,7 +199,7 @@ static void convert_row(const npcx_info *in, const uint8_t *r, int wx, const uin
     for (; x < in->width; x++, o += 4) o[0] = o[1] = o[2] = 0, o[3] = 255;   // (past a too short BytesPerLine)
 }
 
-int npcx_decode(const uint8_t *data, size_t len, const npcx_info *in, uint8_t *bgrx, size_t pitch, int nthreads) {
+int npcx_decode(const uint8_t *data, size_t len, const npcx_info *in, uint8_t *bgrx, size_t pitch, int nthreads, int *bands) {
     const int band = 32;
     int w = in->width, h = in->height, nb = (h + band - 1) / band;
     int wx = (int)MIN((long long)w, (long long)in->bpl * 8 / in->bits);
@@ -212,7 +212,9 @@ int npcx_decode(const uint8_t *data, size_t len, const npcx_info *in, uint8_t *b
     const uint8_t(*pl)[4] = (const uint8_t(*)[4])pal;
     volatile int err = 0;
     volatile int *errp = &err;
-    nitro_parallel_n((size_t)nb, total < (1 << 18) ? 1 : nthreads, ^(size_t bi) {
+    int small = total < (1 << 18);   // (a small picture: on one thread)
+    if (bands) *bands = small ? 1 : nb;
+    nitro_parallel_n((size_t)nb, small ? 1 : nthreads, ^(size_t bi) {
         uint8_t *row = malloc(L + SLACK);
         if (!row) { *errp = 1; return; }
         Run s = st[bi];

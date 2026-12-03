@@ -35,8 +35,10 @@ typedef struct {
 int npcx_read_info(const uint8_t *data, size_t len, npcx_info *info);
 
 // Decodes it into B G R X pixels (width x height, pitch bytes per row). nthreads 1: on the calling
-// thread, else in parallel. Returns 0 on success, 1 when the file is damaged (cut off, rows shorter than
-// the width: what is missing is black), -1: out of memory.
-int npcx_decode(const uint8_t *data, size_t len, const npcx_info *info, uint8_t *bgrx, size_t pitch, int nthreads);
+// thread, else in parallel; *bands (if not NULL): the bands of rows it was decoded in. Returns 0 on success,
+// 1 when the file is damaged (cut off, rows shorter than the width: what is missing is black), -1: out of
+// memory.
+int npcx_decode(const uint8_t *data, size_t len, const npcx_info *info, uint8_t *bgrx, size_t pitch, int nthreads,
+                int *bands);
 
 #endif

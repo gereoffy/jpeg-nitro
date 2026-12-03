@@ -338,13 +338,16 @@ int nv_decode(uint8_t *data, size_t *len, int raw_orientation, int raw_read, con
     npcx_info pcx;   // a PCX (below)
     ndng_info di;   // a DNG: its raw image developed by nitrodng (else its largest preview below)
     if (!raw_read && !ndng_read_info(data, n, &di)) {
+        if ((di.width > mt || di.height > mt) && di.width / 2 <= mt && di.height / 2 <= mt) ndng_half(&di);   // (an S1R's 187 MP)
         if (di.width <= mt && di.height <= mt) {
             b = bgra_buffer(dec, img, di.width, di.height, cap);
             img->ev3 = dec->dng_ev3;
             di.ev = img->ev3 / 3.0f;
-            int r = b ? ndng_decode(data, n, &di, b, img->pitch[0], dec->threads) : -1;
+            int bands = 1;
+            int r = b ? ndng_decode(data, n, &di, b, img->pitch[0], dec->threads, &bands) : -1;
             if (r >= 0) {
                 img->damaged = r;
+                img->bands = bands;
                 img->orientation = di.orientation;
                 img->mode = NV_MODE_NITRODNG;
                 *buf = b;
@@ -635,9 +638,11 @@ int nv_decode(uint8_t *data, size_t *len, int raw_orientation, int raw_read, con
             img->error = "Unsupported PCX (too large)";
         } else {
             b = bgra_buffer(dec, img, pcx.width, pcx.height, cap);
-            int r = b ? npcx_decode(data, n, &pcx, b, img->pitch[0], dec->threads) : -1;
+            int bands = 1;
+            int r = b ? npcx_decode(data, n, &pcx, b, img->pitch[0], dec->threads, &bands) : -1;
             if (r >= 0) {
                 img->damaged = r;   // (cut off: the rows it does not reach black)
+                img->bands = bands;
                 img->mode = NV_MODE_NITROPCX;
                 *buf = b;
                 return 0;

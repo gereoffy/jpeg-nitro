@@ -12,10 +12,11 @@
 // Not handled (returns an error): linear (demosaiced) DNGs, other CFA layouts, lossy
 // JPEG / deflate compression, floating point data.
 //
-// Panasonic's RW2 (raw format 4: 12-bit samples, 14 to a 128-bit packet, as dcraw reads them) is
-// developed the same way: its sensor tags give the levels, the camera's white balance and the
-// crop; it has no colour matrix, one (the DC-GX9's) serves every camera. Other RW2 formats
-// return an error (nitrojpeg shows the 1920-pixel JPEG in the file).
+// Panasonic's RW2 is developed the same way, raw formats 4 - 8 (Lumix cameras from 2008 on): 4 as dcraw
+// reads it, 5 - 8 as rawspeed does (8: Huffman-coded strips, decoded in parallel); its sensor tags give
+// the levels, the camera's white balance and the crop; it has no colour matrix, one (the DC-GX9's)
+// serves every camera. Other RW2 formats return an error (nitrojpeg shows the 1920-pixel JPEG in the
+// file).
 #ifndef NITRODNG_H
 #define NITRODNG_H
 
@@ -26,6 +27,7 @@ typedef struct {
     int width, height;   // the developed image (the default crop), before rotation
     int orientation;     // EXIF-style 1..8
     float ev;            // exposure correction in stops: set by the caller after ndng_read_info (0: none)
+    int half;            // developed at half the size (ndng_half)
     // internal
     int raw_w, raw_h;    // the raw IFD's image
     int area[4];         // active area: top, left, bottom, right
@@ -41,16 +43,28 @@ typedef struct {
     float exposure;                  // BaselineExposure (stops)
     const uint8_t *lin;              // LinearizationTable (SHORTs) and its length
     int lin_n;
-    uint32_t pana_off;               // an RW2: where its raw data starts (0: a DNG)
+    uint32_t pana_off;               // an RW2: where its raw data starts (0: a DNG), its raw format (4 .. 8)
+    int pana_fmt;
 } ndng_info;
 
 // Parses the TIFF / DNG structure. Returns 0 if nitrodng can develop the raw image.
 int ndng_read_info(const uint8_t *data, size_t len, ndng_info *info);
 
+// For an image larger than the GPU allows (an S1R's 187 MP): developed at half the size, each 2 x 2 block of
+// samples a pixel (no demosaicing). Call after ndng_read_info: width and height become half.
+static inline void ndng_half(ndng_info *in) {
+    in->half = 1;
+    in->width = in->crop[2] / 2;
+    in->height = in->crop[3] / 2;
+}
+
 // Develops it into 8-bit sRGB pixels, B G R X order (width x height, pitch bytes per row).
-// nthreads 1: on the calling thread, else in parallel. Returns 0 on success, 1: an RW2 whose data is cut
-// off (developed as far as it goes, the rest black), -1: failed.
-int ndng_decode(const uint8_t *data, size_t len, const ndng_info *info, uint8_t *bgrx, size_t pitch, int nthreads);
+// nthreads 1: on the calling thread, else in parallel. *nbands (if not NULL): the pieces its raw data was
+// decoded in (a DNG's tiles or strips, or the parts of a long lossless JPEG scan; an RW2's bands of rows or
+// strips). Returns 0 on success, 1: an RW2 whose data is cut off (developed as far as it goes, the rest
+// black), -1: failed.
+int ndng_decode(const uint8_t *data, size_t len, const ndng_info *info, uint8_t *bgrx, size_t pitch, int nthreads,
+                int *nbands);
 
 // ---------------------------------------------------------------------------
 // The lossless JPEG decoder by itself (T.81 process 14: Huffman coded, predictors 1-7, 2..16 bits,

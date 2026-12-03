@@ -19,7 +19,7 @@ static void run(const uint8_t *d, size_t n) {
     if (px > ((size_t)1 << 22)) return;   // (keeps the run short)
     uint8_t *one = malloc(px * 4), *par = malloc(px * 4);
     if (!one || !par) abort();
-    int r1 = npcx_decode(d, n, &info, one, pitch, 1), r2 = npcx_decode(d, n, &info, par, pitch, 0);
+    int r1 = npcx_decode(d, n, &info, one, pitch, 1, NULL), r2 = npcx_decode(d, n, &info, par, pitch, 0, NULL);
     cases++;
     if (r1 < 0 || r1 != r2 || memcmp(one, par, px * 4)) {
         fprintf(stderr, "single-threaded and parallel decodes differ (%d %d)\n", r1, r2);

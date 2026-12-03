@@ -44,15 +44,97 @@ static int invert3(const double m[9], double r[9]) {
 static const float g_pana_xyz[9] = {0.7564f, -0.2263f, -0.0606f, -0.3148f, 1.1239f, 0.2177f, -0.0540f, 0.1435f, 0.4853f};
 static const float g_pana_exposure = 0.9f;
 
+// Format 8's tags: vectors (a SHORT count, then the values: SHORTs or LONGs) in UNDEFINED entries. Its k-th value.
+static int pana_vec(const Tiff *t, uint32_t ifd, unsigned want, int size, uint32_t k, uint32_t *v) {
+    Entry e = tag(t, ifd, want);
+    if (!e.found || e.type != 7 || e.count < 2 || k >= t16(t, e.pos) || 2 + ((uint64_t)k + 1) * (uint64_t)size > e.count) return -1;
+    *v = size == 2 ? t16(t, e.pos + 2 + 2 * (size_t)k) : t32(t, e.pos + 2 + 4 * (size_t)k);
+    return 0;
+}
+
+typedef struct {
+    uint32_t off, bits;   // where its data is in the file, how many bits
+    int x, y, w, h;       // its place in the raw image
+} PanaStrip;
+
+static int pana8_strip(const Tiff *t, uint32_t ifd, uint32_t k, PanaStrip *s) {
+    uint32_t xy, w, h;
+    if (pana_vec(t, ifd, 0x44, 4, k, &s->off) || pana_vec(t, ifd, 0x45, 4, k, &xy) || pana_vec(t, ifd, 0x46, 4, k, &s->bits) ||
+        pana_vec(t, ifd, 0x47, 2, k, &w) || pana_vec(t, ifd, 0x48, 2, k, &h))
+        return -1;
+    s->x = (int)(xy & 0xffff);
+    s->y = (int)(xy >> 16);
+    s->w = (int)w;
+    s->h = (int)h;
+    return 0;
+}
+
+// Format 8's code table (tag 0x40: a count, then the length and the code of each difference category, SHORTs)
+// into lut (if not NULL; 65536 entries): the next *bits bits (the longest code's length) -> length | category
+// << 8, 0: no code. The first code that matches wins (they need not be a prefix code). Returns 0 if it is a sane
+// table.
+static int pana8_table(const Tiff *t, uint32_t ifd, uint16_t *lut, int *bits) {
+    Entry e = tag(t, ifd, 0x40);
+    if (!e.found || e.count < 2) return -1;
+    int n = (int)t16(t, e.pos), lmax = 1;
+    if (n < 1 || n > 17 || e.count < 2 + 4 * (uint32_t)n) return -1;
+    for (int i = 0; i < n; i++) {
+        unsigned l = t16(t, e.pos + 2 + 4 * (size_t)i), c = t16(t, e.pos + 4 + 4 * (size_t)i);
+        if (l < 1 || l > 16 || c >> l) return -1;
+        lmax = MAX(lmax, (int)l);
+    }
+    if (lut) memset(lut, 0, ((size_t)1 << lmax) * sizeof *lut);   // (the table of the longest code's bits: in L1)
+    for (int i = n - 1; lut && i >= 0; i--) {
+        unsigned l = t16(t, e.pos + 2 + 4 * (size_t)i), c = t16(t, e.pos + 4 + 4 * (size_t)i);
+        for (unsigned k = c << (lmax - (int)l), end = (c + 1) << (lmax - (int)l); k < end; k++) lut[k] = (uint16_t)(l | (unsigned)i << 8);
+    }
+    if (bits) *bits = lmax;
+    return 0;
+}
+
+// Format 8 as nitrodng decodes it: no tone curve (0x39 slopes all 65536, 0x3A points all 0), no shift (0x41), no
+// clipping (0x3B); strips at even places and of even sizes, inside the image and covering it (none over another).
+static int pana8_check(const Tiff *t, uint32_t ifd, const ndng_info *in) {
+    uint32_t v, k;
+    for (k = 0; !pana_vec(t, ifd, 0x39, 4, k, &v); k++)
+        if (v != 65536) return -1;
+    for (k = 0; !pana_vec(t, ifd, 0x3A, 4, k, &v); k++)
+        if (v) return -1;
+    for (k = 0; !pana_vec(t, ifd, 0x41, 2, k, &v); k++)
+        if (v) return -1;
+    if (tag(t, ifd, 0x3B).found && ival(t, tag(t, ifd, 0x3B), 0) != 65535) return -1;
+    int ns = ival(t, tag(t, ifd, 0x42), 0) * ival(t, tag(t, ifd, 0x43), 0);
+    if (ns < 1 || ns > 256 || pana8_table(t, ifd, NULL, NULL)) return -1;
+    PanaStrip s[256];
+    uint64_t area = 0;
+    for (int i = 0; i < ns; i++) {
+        PanaStrip *a = &s[i];
+        if (pana8_strip(t, ifd, (uint32_t)i, a) || (a->x | a->y | a->w | a->h) & 1 || a->w < 2 || a->h < 2 ||
+            a->x + a->w > in->raw_w || a->y + a->h > in->raw_h)
+            return -1;
+        for (int j = 0; j < i; j++)
+            if (a->x < s[j].x + s[j].w && s[j].x < a->x + a->w && a->y < s[j].y + s[j].h && s[j].y < a->y + a->h) return -1;
+        area += (uint64_t)a->w * a->h;
+    }
+    return area == (uint64_t)in->raw_w * in->raw_h ? 0 : -1;
+}
+
 static int rw2_info(const uint8_t *data, size_t len, ndng_info *in) {
     Tiff t = {data, len, 1};
     uint32_t ifd0 = t32(&t, 4);
     #define V(TAG) ival(&t, tag(&t, ifd0, TAG), 0)
-    // raw format 4: 12-bit samples packed 14 to 16 bytes (other formats: the preview JPEG, nitrojpeg)
-    if (V(0x2D) != 4 || V(0x0A) != 12 || !tag(&t, ifd0, 0x118).found) return -1;
+    // raw formats 4 - 8 (the others: the preview JPEG, nitrojpeg), at the bits per sample each is known with
+    int fmt = V(0x2D), bps = tag(&t, ifd0, 0x0A).found ? V(0x0A) : 12;
+    if (!tag(&t, ifd0, 0x118).found || (fmt == 4 ? bps != 12 : fmt == 5 || fmt == 6 ? bps != 12 && bps != 14 :
+                                        fmt == 7 ? bps != 14 : fmt == 8 ? bps < 8 || bps > 16 : 1))
+        return -1;
     in->raw_w = V(0x02);
     in->raw_h = V(0x03);
     if (in->raw_w < 16 || in->raw_h < 16 || in->raw_w > 65535 || in->raw_h > 65535) return -1;
+    int np = fmt == 6 ? (bps == 14 ? 11 : 14) : 128 / bps;   // formats 5 - 7: samples in a packet, rows of whole packets
+    if (fmt >= 5 && fmt <= 7 && in->raw_w % np) return -1;
+    if (fmt == 8 && pana8_check(&t, ifd0, in)) return -1;
+    in->pana_fmt = fmt;
     in->pana_off = (uint32_t)tiff_u32(&t, tag(&t, ifd0, 0x118), 0);
     if (!in->pana_off || in->pana_off >= len) return -1;
     in->area[0] = V(0x04);   // the sensor's borders: top, left, bottom, right
@@ -67,10 +149,11 @@ static int rw2_info(const uint8_t *data, size_t len, ndng_info *in) {
     int p = V(0x09);
     memcpy(in->cfa, pat[p >= 1 && p <= 4 ? p - 1 : 0], sizeof in->cfa);
     in->compression = 34316;
-    in->bps = 12;
-    int black[3] = {V(0x1C), V(0x1D), V(0x1E)};   // red, green, blue: 15 less than the sensor's (as rawspeed reads them)
-    for (int i = 0; i < 4; i++) in->black[i] = (float)(black[in->cfa[i]] + 15);
-    in->white = V(0x0E) > black[1] ? (float)V(0x0E) : 4095;
+    in->bps = bps;
+    // the black levels of red, green, blue: up to format 4 15 less than the sensor's (as rawspeed reads them)
+    int black[3] = {V(0x1C), V(0x1D), V(0x1E)}, add = fmt <= 4 ? 15 : 0;
+    for (int i = 0; i < 4; i++) in->black[i] = (float)(black[in->cfa[i]] + add);
+    in->white = V(0x0E) > black[1] + add ? (float)V(0x0E) : (float)((1 << bps) - 1);
     int wb[3] = {V(0x24), V(0x25), V(0x26)};   // the camera's white balance: the colours' gains (red, green, blue)
     if (!wb[0] || !wb[1] || !wb[2]) wb[0] = V(0x11), wb[1] = 256, wb[2] = V(0x12);   // (older cameras: red, blue / 256)
     for (int c = 0; c < 3; c++) in->neutral[c] = wb[0] && wb[1] && wb[2] ? (float)wb[1] / (float)wb[c] : 1;
@@ -464,10 +547,10 @@ static int resync(const Part *c, uint64_t p, const uint8_t *u, size_t ulen, cons
 }
 
 // Decodes the scan at d (n bytes) into out (w x nc samples per row, h rows; the predictor's
-// initial value, point transform pt) in parallel. Returns -1 if it cannot (the caller decodes it
-// serially).
+// initial value, point transform pt) in parallel; *nparts: the pieces it was cut into. Returns -1 if it
+// cannot (the caller decodes it serially).
 static int scan_parallel(const uint8_t *d, size_t n, const Huff *hf, uint16_t *out, int w, int h, int nc, int pred,
-                         int initial, int pt) {
+                         int initial, int pt, size_t *nparts) {
     size_t total = (size_t)w * nc * h, L = (size_t)w * nc, ulen = 0;
     uint8_t *u = unstuff(d, n, &ulen);
     if (!u) return -1;
@@ -624,6 +707,7 @@ static int scan_parallel(const uint8_t *d, size_t n, const Huff *hf, uint16_t *o
     }
     if (pt)
         for (size_t i = 0; i < total; i++) out[i] = (uint16_t)(out[i] << pt);
+    *nparts = K;
     return 0;
 }
 
@@ -652,7 +736,9 @@ int ndng_ljpeg_info(const uint8_t *d, size_t n, int *w, int *h, int *nc, int *pr
     return -1;
 }
 
-int ndng_ljpeg_decode(const uint8_t *d, size_t n, uint16_t *out, int tw, int th, size_t ostride, int par) {
+// ndng_ljpeg_decode; *parts: the pieces its scan was decoded in (in parallel), else 1
+static int ljpeg_decode(const uint8_t *d, size_t n, uint16_t *out, int tw, int th, size_t ostride, int par, size_t *parts) {
+    *parts = 1;
     if (n < 4 || d[0] != 0xFF || d[1] != 0xD8) return -1;
     Huff *huff = malloc(4 * sizeof(Huff));
     if (!huff) return -1;
@@ -715,7 +801,7 @@ int ndng_ljpeg_decode(const uint8_t *d, size_t n, uint16_t *out, int tw, int th,
             int one_table = 1;
             for (int c = 1; c < nc; c++) one_table &= tbl[c] == tbl[0];
             if ((par & NDNG_LJPEG_PARALLEL) && !ri && one_table && ostride == (size_t)tw && n - (p + 2 + l) >= (1 << 20) &&
-                !scan_parallel(d + p + 2 + l, n - (p + 2 + l), &huff[tbl[0]], out, w, h, nc, pred, initial, pt)) {
+                !scan_parallel(d + p + 2 + l, n - (p + 2 + l), &huff[tbl[0]], out, w, h, nc, pred, initial, pt, parts)) {
                 rc = 0;
                 goto out;
             }
@@ -792,6 +878,11 @@ int ndng_ljpeg_decode(const uint8_t *d, size_t n, uint16_t *out, int tw, int th,
 out:
     free(huff);
     return rc;
+}
+
+int ndng_ljpeg_decode(const uint8_t *d, size_t n, uint16_t *out, int tw, int th, size_t ostride, int par) {
+    size_t parts;
+    return ljpeg_decode(d, n, out, tw, th, ostride, par, &parts);
 }
 
 // ---------------------------------------------------------------------------
@@ -974,11 +1065,19 @@ static void pana_row(Pana *p, uint16_t *out, int w) {
     }
 }
 
-// The raw samples (raw_w x raw_h) into raw. A row of whole groups is 16 bytes per 14 samples: bands of rows
-// are decoded in parallel (any other row's length depends on its samples: one after the other).
+#define PANA_BAND 64   // formats 4 - 7: rows decoded together
+
+// The bytes of the data a format 4 / 5 file needs for `need` bytes of its stream (a block's first part is at its end).
+static uint64_t pana_rotated_end(uint64_t need) {
+    uint64_t last = need ? (need - 1) / 0x4000 * 0x4000 : 0, rest = need - last;
+    return last + (rest <= 0x2008 ? 0x4000 - 0x2008 + rest : 0x4000);
+}
+
+// Format 4: the raw samples (raw_w x raw_h) into raw. A row of whole groups is 16 bytes per 14 samples: bands of
+// rows are decoded in parallel (any other row's length depends on its samples: one after the other).
 // Returns 1 if the data is cut off (the samples it does not reach: 0), else 0; -1: out of memory.
-static int pana_decode(const uint8_t *data, size_t len, const ndng_info *in, uint16_t *raw, int nthreads) {
-    int w = in->raw_w, h = in->raw_h, band = w % 14 ? h : 64, nb = (h + band - 1) / band;
+static int pana4_decode(const uint8_t *data, size_t len, const ndng_info *in, uint16_t *raw, int nthreads) {
+    int w = in->raw_w, h = in->raw_h, band = w % 14 ? h : PANA_BAND, nb = (h + band - 1) / band;
     uint64_t row_bits = (uint64_t)(w / 14) * 128, end = 0, *pend = &end;
     _Atomic int failed = 0;
     _Atomic int *pf = &failed;
@@ -1024,27 +1123,227 @@ static int pana_decode(const uint8_t *data, size_t len, const ndng_info *in, uin
             for (int x = 0; x < aw; x++) row[x] &= 0x7fff;
         }
     });
-    // the bytes that reach to there (the last block's first part is at its end)
-    uint64_t need = (end + 7) / 8, last = need ? (need - 1) / 0x4000 * 0x4000 : 0, rest = need - last;
-    return len - in->pana_off < last + (rest <= 0x2008 ? 0x4000 - 0x2008 + rest : 0x4000);
+    return len - in->pana_off < pana_rotated_end((end + 7) / 8);
+}
+
+static inline uint64_t pana_le64(const uint8_t *p) {
+    uint64_t v;
+    memcpy(&v, p, 8);
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    v = __builtin_bswap64(v);
+#endif
+    return v;
+}
+
+static inline unsigned pana_bits128(uint64_t lo, uint64_t hi, int at, int n) {   // bits at .. at + n - 1 of hi:lo
+    uint64_t v = at >= 64 ? hi >> (at - 64) : at ? lo >> at | hi << (64 - at) : lo;
+    return (unsigned)(v & ((1u << n) - 1));
+}
+
+// Formats 5 - 7: packets of 16 bytes, a fixed number of samples in each, the rows of whole packets.
+// 5: the data in blocks of 0x4000 bytes as format 4's; 128 / bps samples in a packet from its lowest bit up.
+// 7: the packets one after the other, nine 14-bit samples each from the lowest bit up.
+// 6: the packets one after the other, a packet read from its top bit down as format 4's group: per even / odd
+//    column a start (14 / 12 bits), then steps (10 / 8 bits) at a scale every third sample sets: 11 / 14
+//    samples; each 15 less.
+static void pana_packet(const uint8_t *d, size_t n, int rotated, uint64_t p, uint8_t q[16]) {
+    uint64_t o = p * 16;
+    int split = 0;
+    if (rotated) {   // logical byte L of a block is (L + 0x1ff8) & 0x3fff of it: the packet at 0x2000 is split
+        uint64_t L = o & 0x3fff, b = o - L;
+        split = L == 0x2000;
+        o = b + ((L + 0x1ff8) & 0x3fff);
+    }
+    for (int part = 0; part <= split; part++) {
+        uint64_t at = split && part ? o - 0x3ff8 : o;
+        size_t cnt = split ? 8 : 16, k = at < n ? (size_t)MIN((uint64_t)cnt, n - at) : 0;
+        memcpy(q + 8 * part, d + at, k);
+        memset(q + 8 * part + k, 0, cnt - k);
+    }
+}
+
+static void pana6_packet(const uint8_t *q, int bps, uint16_t *out) {
+    uint64_t lo = pana_le64(q), hi = pana_le64(q + 8);
+    int big = bps == 14, np = big ? 11 : 14, at = 128;
+    unsigned zero = big ? 0x200 : 0x80, cmp = big ? 0x2000 : 0x800, top = big ? 0xffff : 0x3fff, mask = (1u << bps) - 1;
+    unsigned first[2] = {0, 0}, last[2] = {0, 0}, mul = 0, base = 0;
+    for (int i = 0; i < np; i++) {
+        if (i % 3 == 2) {
+            unsigned sh = pana_bits128(lo, hi, at -= 2, 2);
+            sh += sh == 3;
+            base = zero << sh;
+            mul = 1u << sh;
+        }
+        int k = i & 1, nb = i < 2 ? bps : bps - 4;
+        unsigned e = pana_bits128(lo, hi, at -= nb, nb);
+        if (first[k]) {
+            e = e * mul & 0xffff;
+            if (base < cmp && last[k] > base) e = (e + last[k] - base) & 0xffff;
+            last[k] = e;
+        } else {
+            first[k] = e;
+            if (e) last[k] = e;
+            else e = last[k];
+        }
+        int v = (int)e - 15;
+        out[i] = (uint16_t)(v < 0 ? 0 : (unsigned)v <= top ? (unsigned)v : mask);
+    }
+}
+
+static int pana_packets(const uint8_t *data, size_t len, const ndng_info *in, uint16_t *raw, int nthreads) {
+    const uint8_t *d = data + in->pana_off;
+    size_t n = len - in->pana_off;
+    int fmt = in->pana_fmt, bps = in->bps, w = in->raw_w, h = in->raw_h, rotated = fmt == 5;
+    int np = fmt == 6 ? (bps == 14 ? 11 : 14) : 128 / bps;
+    uint64_t per_row = (uint64_t)(w / np);
+    nitro_parallel_n((size_t)(h + PANA_BAND - 1) / PANA_BAND, nthreads, ^(size_t b) {
+        uint8_t q[16];
+        for (int y = (int)b * PANA_BAND, y1 = MIN(h, y + PANA_BAND); y < y1; y++) {
+            uint16_t *o = raw + (size_t)y * w;
+            for (uint64_t k = 0, p = (uint64_t)y * per_row; k < per_row; k++, p++, o += np) {
+                pana_packet(d, n, rotated, p, q);
+                if (fmt == 6) {
+                    pana6_packet(q, bps, o);
+                } else {
+                    uint64_t lo = pana_le64(q), hi = pana_le64(q + 8);
+                    for (int i = 0; i < np; i++) o[i] = (uint16_t)pana_bits128(lo, hi, i * bps, bps);
+                }
+            }
+        }
+    });
+    uint64_t need = (uint64_t)h * per_row * 16;
+    return n < (rotated ? pana_rotated_end(need) : need);
+}
+
+// Format 8 (the cameras since 2022): strips (tags 0x42 - 0x48), each a stream of 2 x 2 blocks, the blocks of a
+// row one after the other. A block's samples (the left column's top and bottom, then the right column's) are
+// each the sample at its place in the block before plus a difference, coded as JPEG's: a code of the table
+// (tag 0x40) gives its number of bits; a row of blocks starts from the row above's first block. Every byte's
+// bits are read from its lowest one.
+
+// The bits of a strip, from the top bit of acc (left of them).
+typedef struct {
+    const uint8_t *s;
+    size_t n, at;   // the strip's bytes, the next one to load
+    uint64_t acc;
+    int left;
+} Pana8Bits;
+
+static inline void pana8_refill(Pana8Bits *b) {   // to 56 .. 63 bits (zeros past the strip)
+    uint64_t v = 0;
+    if (b->at + 8 <= b->n) {
+        v = pana_le64(b->s + b->at);
+    } else if (b->at < b->n) {
+        uint8_t q[8] = {0};
+        memcpy(q, b->s + b->at, b->n - b->at);
+        v = pana_le64(q);
+    }
+    b->acc |= __builtin_bitreverse64(v) >> b->left;
+    b->at += (size_t)((63 - b->left) >> 3);   // the whole bytes that fit
+    b->left |= 56;
+}
+
+// One strip (its n bytes at s) into raw (row length rw). Returns 1 if it has a bit sequence that is no code (its
+// samples from there on are left 0), else 0.
+static int pana8_decode_strip(const uint8_t *s, size_t n, const uint16_t *lut, int lbits, const unsigned init[4],
+                              uint16_t *raw, size_t rw, const PanaStrip *st) {
+    unsigned pred[4] = {init[0], init[1], init[2], init[3]};   // top left, bottom left, top right, bottom right
+    Pana8Bits b = {s, n, 0, 0, 0};
+    int every = lbits > 12;   // a code and its bits: 28 at most (two in a refill), else 32
+    for (int y = 0; y < st->h; y += 2) {
+        uint16_t *r0 = raw + (size_t)(st->y + y) * rw + st->x, *r1 = r0 + rw;
+        for (int x = 0; x < st->w; x += 2) {
+            for (int k = 0; k < 4; k++) {
+                if (!(k & 1) || every) pana8_refill(&b);   // (unconditionally: refilling when short is a coin toss)
+                unsigned e = lut[b.acc >> (64 - lbits)], l = e & 0xff, cat = e >> 8;
+                if (!l) return 1;
+                // its cat bits after the code; below half of 2^cat: negative (as JPEG's); without branches (the
+                // sign is a coin toss), cat 0 too
+                uint64_t a = b.acc << l;
+                unsigned d = (unsigned)(a >> 1 >> (63 - cat)), half = (1u << cat) >> 1;
+                int diff = (int)d - ((int)((1u << cat) - 1) & -(int)(d < half));
+                b.acc = a << cat;
+                b.left -= (int)(l + cat);
+                int v = (int)pred[k] + diff;
+                pred[k] = v < 0 ? 0 : v > 65535 ? 65535 : (unsigned)v;
+            }
+            r0[x] = (uint16_t)pred[0];
+            r1[x] = (uint16_t)pred[1];
+            r0[x + 1] = (uint16_t)pred[2];
+            r1[x + 1] = (uint16_t)pred[3];
+        }
+        pred[0] = r0[0];
+        pred[1] = r1[0];
+        pred[2] = r0[1];
+        pred[3] = r1[1];
+    }
+    return 0;
+}
+
+// The strips in parallel (raw: zeros). Returns 1 if the data is damaged (cut off, a strip with no code),
+// 0 if not, -1: out of memory.
+static int pana8_decode(const uint8_t *data, size_t len, const ndng_info *in, uint16_t *raw, int nthreads) {
+    Tiff t = {data, len, 1};
+    uint32_t ifd0 = t32(&t, 4);
+    uint16_t *lut = malloc(65536 * sizeof *lut);
+    int lbits = 16;
+    if (!lut || pana8_table(&t, ifd0, lut, &lbits)) {
+        free(lut);
+        return -1;
+    }
+    // the predictions before a strip's first block: red, green (the second one at the top right), blue
+    unsigned init[4] = {(unsigned)ival(&t, tag(&t, ifd0, 0x3C), 0), (unsigned)ival(&t, tag(&t, ifd0, 0x3D), 0),
+                        (unsigned)ival(&t, tag(&t, ifd0, 0x3E), 0), (unsigned)ival(&t, tag(&t, ifd0, 0x3F), 0)};
+    int ns = ival(&t, tag(&t, ifd0, 0x42), 0) * ival(&t, tag(&t, ifd0, 0x43), 0);
+    _Atomic int damaged = 0;
+    _Atomic int *pd = &damaged;
+    Tiff *pt = &t;
+    const uint16_t *plut = lut;
+    const unsigned *pinit = init;
+    nitro_parallel_n((size_t)ns, nthreads, ^(size_t k) {
+        PanaStrip st;
+        if (pana8_strip(pt, ifd0, (uint32_t)k, &st)) {   // (checked by rw2_info)
+            atomic_store(pd, 1);
+            return;
+        }
+        uint64_t bytes = ((uint64_t)st.bits + 7) / 8, have = st.off < len ? MIN(bytes, (uint64_t)(len - st.off)) : 0;
+        if (have < bytes) atomic_store(pd, 1);
+        if (pana8_decode_strip(data + (have ? st.off : 0), (size_t)have, plut, lbits, pinit, raw, (size_t)in->raw_w, &st))
+            atomic_store(pd, 1);
+    });
+    free(lut);
+    return atomic_load(&damaged);
+}
+
+// The raw samples of an RW2 (raw_w x raw_h, raw: zeros) by its format; *pieces: the parts decoded in parallel
+// (bands of rows, format 8: its strips). Returns 1 if the data is damaged (what it does not give: 0), else 0;
+// -1: out of memory.
+static int pana_decode(const uint8_t *data, size_t len, const ndng_info *in, uint16_t *raw, int nthreads, int *pieces) {
+    Tiff t = {data, len, 1};
+    uint32_t ifd0 = t32(&t, 4);
+    *pieces = in->pana_fmt == 8 ? ival(&t, tag(&t, ifd0, 0x42), 0) * ival(&t, tag(&t, ifd0, 0x43), 0) :
+              in->pana_fmt == 4 && in->raw_w % 14 ? 1 : (in->raw_h + PANA_BAND - 1) / PANA_BAND;
+    return in->pana_fmt == 4 ? pana4_decode(data, len, in, raw, nthreads) :
+           in->pana_fmt == 8 ? pana8_decode(data, len, in, raw, nthreads) : pana_packets(data, len, in, raw, nthreads);
 }
 
 static const float xyz_rgb[9] = {0.412453f, 0.357580f, 0.180423f, 0.212671f, 0.715160f,
                                  0.072169f, 0.019334f, 0.119193f, 0.950227f};   // linear sRGB -> XYZ (D65)
 
-int ndng_decode(const uint8_t *data, size_t len, const ndng_info *in, uint8_t *bgrx, size_t pitch, int nthreads) {
+int ndng_decode(const uint8_t *data, size_t len, const ndng_info *in, uint8_t *bgrx, size_t pitch, int nthreads,
+                int *nbands) {
     Tiff t = {data, len, !in->big_endian};
     int rw = in->raw_w, rh = in->raw_h;
-    uint16_t *raw = malloc((size_t)rw * rh * 2);
+    uint16_t *raw = in->pana_off ? calloc((size_t)rw * rh, 2) : malloc((size_t)rw * rh * 2);
     if (!raw) return -1;
     // 1. the raw samples
-    int damaged = 0;
-    if (in->pana_off && (damaged = pana_decode(data, len, in, raw, nthreads)) < 0) {
+    int damaged = 0, pieces = 1;
+    if (in->pana_off && (damaged = pana_decode(data, len, in, raw, nthreads, &pieces)) < 0) {
         free(raw);
         return -1;
     }
-    _Atomic int failed = 0;
-    _Atomic int *pf = &failed;
+    _Atomic int failed = 0, parts = 0;   // (parts: the DNG's tiles, or the pieces its few long scans were cut into)
+    _Atomic int *pf = &failed, *pparts = &parts;
     int across = in->tile_w ? (rw + in->tile_w - 1) / in->tile_w : 1;   // (an RW2: no tiles)
     const ndng_info *pin = in;
     Tiff *pt = &t;
@@ -1062,12 +1361,13 @@ int ndng_decode(const uint8_t *data, size_t len, const ndng_info *in, uint8_t *b
         int tx = (int)(i % (size_t)across) * pin->tile_w, ty = (int)(i / (size_t)across) * pin->tile_h;
         int w = MIN(pin->tile_w, rw - tx), h = MIN(pin->tile_h, rh - ty);
         const uint8_t *src = data + off;
+        size_t k = 1;   // (the pieces a long scan was decoded in)
         if (pin->compression == 7 && pin->tile_w == rw && ty + pin->tile_h <= rh) {   // whole rows: in place
-            if (ndng_ljpeg_decode(src, (size_t)cnt, praw + (size_t)ty * rw, rw, pin->tile_h, (size_t)rw, par)) atomic_store(pf, 1);
+            if (ljpeg_decode(src, (size_t)cnt, praw + (size_t)ty * rw, rw, pin->tile_h, (size_t)rw, par, &k)) atomic_store(pf, 1);
         } else if (pin->compression == 7) {
             // a whole tile is coded (also its part beyond the image): decode into a scratch buffer
             uint16_t *tile = malloc((size_t)pin->tile_w * pin->tile_h * 2);
-            if (!tile || ndng_ljpeg_decode(src, (size_t)cnt, tile, pin->tile_w, pin->tile_h, (size_t)pin->tile_w, par)) {
+            if (!tile || ljpeg_decode(src, (size_t)cnt, tile, pin->tile_w, pin->tile_h, (size_t)pin->tile_w, par, &k)) {
                 free(tile);
                 atomic_store(pf, 1);
                 return;
@@ -1091,11 +1391,13 @@ int ndng_decode(const uint8_t *data, size_t len, const ndng_info *in, uint8_t *b
                     for (int x = 0; x < w; x++) o[x] = (uint16_t)(s[2 * x] << 8 | s[2 * x + 1]);
             }
         }
+        atomic_fetch_add(pparts, (int)MIN(k, (size_t)1 << 20));
     });
     if (atomic_load(&failed)) {
         free(raw);
         return -1;
     }
+    if (nbands) *nbands = in->pana_off ? pieces : MAX(1, atomic_load(&parts));
     // 2. colour: camera -> linear sRGB (rows normalised so white stays white), white balance
     double cam_rgb[9], rgb_cam[9];
     for (int i = 0; i < 3; i++) {
@@ -1167,6 +1469,39 @@ int ndng_decode(const uint8_t *data, size_t len, const ndng_info *in, uint8_t *b
     const float *pm = m;
     const uint8_t *plut = lut;
     const int *pcfa = in->cfa;
+    if (in->half) {   // half the size: each 2 x 2 block of samples a pixel (red, the greens' mean, blue)
+        int hw = ow / 2, hh = oh / 2, ce[2], co[2];   // the block's colours: its rows' even / odd column
+        for (int r = 0; r < 2; r++) {
+            ce[r] = pcfa[((cy + r) & 1) * 2 + (cx & 1)];
+            co[r] = pcfa[((cy + r) & 1) * 2 + ((cx + 1) & 1)];
+        }
+        const int *pce = ce, *pco = co;
+        nitro_parallel_n(((size_t)hh + 31) / 32, nthreads, ^(size_t band) {
+            float *mem = malloc(sizeof(float) * (size_t)MAX(hw, 1) * 4);
+            if (!mem) return;
+            float *e[2] = {mem, mem + hw}, *o[2] = {mem + 2 * (size_t)hw, mem + 3 * (size_t)hw};
+            for (int y = (int)band * 32, y1 = MIN(hh, y + 32); y < y1; y++) {
+                for (int r = 0; r < 2; r++) norm_row(pdev, cy + 2 * y + r, cx, hw, e[r], o[r]);
+                uint32_t *out = (uint32_t *)(bgrx + (size_t)y * pitch);   // B G R X
+                for (int x = 0; x < hw; x++) {
+                    float c[3] = {0, 0, 0};
+                    for (int r = 0; r < 2; r++) {
+                        c[pce[r]] += e[r][x] * (pce[r] == 1 ? 0.5f : 1);
+                        c[pco[r]] += o[r][x] * (pco[r] == 1 ? 0.5f : 1);
+                    }
+                    float R = pm[0] * c[0] + pm[1] * c[1] + pm[2] * c[2], G = pm[3] * c[0] + pm[4] * c[1] + pm[5] * c[2],
+                          B = pm[6] * c[0] + pm[7] * c[1] + pm[8] * c[2];
+                    #define HQ(X) (!((X) > 0) ? 0 : (X) >= 2 ? 8192 : (int)((X) * 4096))   // (as develop_row's Q)
+                    out[x] = plut[HQ(B)] | plut[HQ(G)] << 8 | plut[HQ(R)] << 16 | 0xFF000000u;
+                    #undef HQ
+                }
+            }
+            free(mem);
+        });
+        free(bh);
+        free(raw);
+        return damaged;
+    }
     int npairs = (ow + 1) / 2, n = npairs + 2;   // n: samples per row and plane (window: +-2 columns)
     size_t bands = (size_t)(oh + 31) / 32;
     nitro_parallel_n(bands, nthreads, ^(size_t band) {
