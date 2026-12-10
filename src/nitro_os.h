@@ -2,7 +2,8 @@
 // Copyright (c) 2026 A'rpi - part of jpeg-nitro (https://github.com/gereoffy/jpeg-nitro)
 //
 // nitro_os.h: the little the decoders need from the OS - a parallel loop, a
-// clock, the CPU count (and of the fast ones, on a CPU with performance and efficiency cores), yield. Header-only, included by every decoder (nitrojpeg,
+// clock, the CPU count (and of the fast ones, on a CPU with performance and efficiency cores), yield, a pool of
+// buffers reused between images. Header-only, included by every decoder (nitrojpeg,
 // nitropng, nitropsd, nitroheic / nitrohevc, nitrodng, nitrowebp, nitrotiff,
 // nitroavif) and the GNOME viewer's converter.
 //
@@ -254,6 +255,73 @@ static inline int nitro_pin_fast(int on) {
 }
 
 static inline void nitro_yield(void) { sched_yield(); }
+
+// ---------------------------------------------------------------------------
+// Big buffers reused between images (no page faults on the next one): a decoder keeps a pool of its own,
+// NITRO_BUFPOOL(name, n) (at most n buffers kept), takes from it with nitro_buf_take and gives back with
+// nitro_buf_give. Any thread.
+typedef struct {
+    void *p;
+    size_t cap;
+} nitro_buf;
+typedef struct {
+    pthread_mutex_t mu;
+    int n, max;
+    nitro_buf *b;
+} nitro_bufpool;
+#define NITRO_BUFPOOL(name, size)            \
+    static nitro_buf name##_bufs[size];      \
+    static nitro_bufpool name = {PTHREAD_MUTEX_INITIALIZER, 0, size, name##_bufs}
+
+// A buffer of at least need bytes (its size into *cap; 0 if there is no memory): a kept one, else a new one.
+// From the one given back last, and one of no more than twice the size is taken at once: the picture before
+// left its buffers there, of the sizes this one asks for if it is as large. (The smallest fit was looked for
+// among them all, twice a chunk, under the lock: with 512 chunks of a JPEG most of the threads' time.)
+static inline void *nitro_buf_take(nitro_bufpool *pool, size_t need, size_t *cap) {
+    pthread_mutex_lock(&pool->mu);
+    int best = -1;
+    for (int i = pool->n - 1; i >= 0; i--)
+        if (pool->b[i].cap >= need && (best < 0 || pool->b[i].cap < pool->b[best].cap)) {
+            best = i;
+            if (pool->b[i].cap / 2 <= need) break;
+        }
+    if (best >= 0) {
+        void *p = pool->b[best].p;
+        *cap = pool->b[best].cap;
+        pool->b[best] = pool->b[--pool->n];
+        pthread_mutex_unlock(&pool->mu);
+        return p;
+    }
+    pthread_mutex_unlock(&pool->mu);
+    void *p = malloc(need);
+    *cap = p ? need : 0;
+    return p;
+}
+
+// Gives back a buffer of nitro_buf_take (cap: the size it gave); a full pool drops its smallest.
+static inline void nitro_buf_give(nitro_bufpool *pool, void *p, size_t cap) {
+    if (!p) return;
+    pthread_mutex_lock(&pool->mu);
+    if (pool->n == pool->max) {
+        int s = 0;
+        for (int i = 1; i < pool->n; i++)
+            if (pool->b[i].cap < pool->b[s].cap) s = i;
+        free(pool->b[s].p);
+        pool->b[s] = pool->b[--pool->n];
+    }
+    pool->b[pool->n].p = p;
+    pool->b[pool->n].cap = cap;
+    pool->n++;
+    pthread_mutex_unlock(&pool->mu);
+}
+
+// Frees the buffers kept (the next decode takes new ones).
+static inline void nitro_buf_free_all(nitro_bufpool *pool) {
+    pthread_mutex_lock(&pool->mu);
+    for (int i = 0; i < pool->n; i++) free(pool->b[i].p);
+    pool->n = 0;
+    pthread_mutex_unlock(&pool->mu);
+}
 
 // nitro_parallel, or the loop on the calling thread when nthreads is 1
 static inline void nitro_parallel_n(size_t n, int nthreads, nitro_body body) {

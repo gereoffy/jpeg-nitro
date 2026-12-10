@@ -1670,58 +1670,13 @@ static inline int decode_mcu_coef(const Jpeg *j, BR *br, int32_t *dc, int16_t *o
     return err;
 }
 
-// --- buffer pool: big buffers are reused between images (no page faults) ---
-typedef struct { void *p; size_t cap; } PoolBuf;
-static pthread_mutex_t g_pool_mu = PTHREAD_MUTEX_INITIALIZER;
-static PoolBuf g_pool[4096];
-static int g_pool_n;
-
-static void *pool_take(size_t need, size_t *cap) {
-    pthread_mutex_lock(&g_pool_mu);
-    // From the one given back last, and one of no more than twice the size is taken at once: the picture before
-    // left its buffers there, of the sizes this one asks for if it is as large. (The smallest fit was looked for
-    // among them all, twice a chunk, under the lock: with 512 chunks most of the threads' time.)
-    int best = -1;
-    for (int i = g_pool_n - 1; i >= 0; i--)
-        if (g_pool[i].cap >= need && (best < 0 || g_pool[i].cap < g_pool[best].cap)) {
-            best = i;
-            if (g_pool[i].cap / 2 <= need) break;
-        }
-    if (best >= 0) {
-        void *p = g_pool[best].p;
-        *cap = g_pool[best].cap;
-        g_pool[best] = g_pool[--g_pool_n];
-        pthread_mutex_unlock(&g_pool_mu);
-        return p;
-    }
-    pthread_mutex_unlock(&g_pool_mu);
-    void *p = malloc(need);
-    *cap = p ? need : 0;
-    return p;
-}
-
-static void pool_give(void *p, size_t cap) {
-    if (!p) return;
-    pthread_mutex_lock(&g_pool_mu);
-    if (g_pool_n == (int)(sizeof g_pool / sizeof *g_pool)) {   // full: drop the smallest
-        int s = 0;
-        for (int i = 1; i < g_pool_n; i++) if (g_pool[i].cap < g_pool[s].cap) s = i;
-        free(g_pool[s].p);
-        g_pool[s] = g_pool[--g_pool_n];
-    }
-    g_pool[g_pool_n].p = p;
-    g_pool[g_pool_n].cap = cap;
-    g_pool_n++;
-    pthread_mutex_unlock(&g_pool_mu);
-}
+// --- buffer pool: big buffers are reused between images (nitro_os.h) ---
+NITRO_BUFPOOL(g_bufs, 4096);
+static void *pool_take(size_t need, size_t *cap) { return nitro_buf_take(&g_bufs, need, cap); }
+static void pool_give(void *p, size_t cap) { nitro_buf_give(&g_bufs, p, cap); }
 
 // Frees the buffers kept for reuse between images (they are taken again by the next decode).
-void nj_free_buffers(void) {
-    pthread_mutex_lock(&g_pool_mu);
-    for (int i = 0; i < g_pool_n; i++) free(g_pool[i].p);
-    g_pool_n = 0;
-    pthread_mutex_unlock(&g_pool_mu);
-}
+void nj_free_buffers(void) { nitro_buf_free_all(&g_bufs); }
 
 static int pool_grow(void **p, size_t *cap, size_t need) {   // like realloc, keeps contents; -1: *p unchanged
     if (need <= *cap) return 0;

@@ -830,52 +830,13 @@ static int resolve(uint8_t *out, size_t o, const uint16_t *sym, size_t i0, size_
     return resolve_scalar(out, o, sym, i, i1);
 }
 
-// --- buffer pool: symbol buffers and tables are reused between images ---
-typedef struct { void *p; size_t cap; } PoolBuf;
-static pthread_mutex_t g_pool_mu = PTHREAD_MUTEX_INITIALIZER;
-static PoolBuf g_pool[1024];
-static int g_pool_n;
-
-static void *pool_take(size_t need, size_t *cap) {
-    pthread_mutex_lock(&g_pool_mu);
-    int best = -1;
-    for (int i = 0; i < g_pool_n; i++)
-        if (g_pool[i].cap >= need && (best < 0 || g_pool[i].cap < g_pool[best].cap)) best = i;
-    if (best >= 0) {
-        void *p = g_pool[best].p;
-        *cap = g_pool[best].cap;
-        g_pool[best] = g_pool[--g_pool_n];
-        pthread_mutex_unlock(&g_pool_mu);
-        return p;
-    }
-    pthread_mutex_unlock(&g_pool_mu);
-    void *p = malloc(need);
-    *cap = p ? need : 0;
-    return p;
-}
-
-static void pool_give(void *p, size_t cap) {
-    if (!p) return;
-    pthread_mutex_lock(&g_pool_mu);
-    if (g_pool_n == (int)(sizeof g_pool / sizeof *g_pool)) {
-        int s = 0;
-        for (int i = 1; i < g_pool_n; i++) if (g_pool[i].cap < g_pool[s].cap) s = i;
-        free(g_pool[s].p);
-        g_pool[s] = g_pool[--g_pool_n];
-    }
-    g_pool[g_pool_n].p = p;
-    g_pool[g_pool_n].cap = cap;
-    g_pool_n++;
-    pthread_mutex_unlock(&g_pool_mu);
-}
+// --- buffer pool: symbol buffers and tables are reused between images (nitro_os.h) ---
+NITRO_BUFPOOL(g_bufs, 1024);
+static void *pool_take(size_t need, size_t *cap) { return nitro_buf_take(&g_bufs, need, cap); }
+static void pool_give(void *p, size_t cap) { nitro_buf_give(&g_bufs, p, cap); }
 
 // Frees the buffers kept for reuse between images (they are taken again by the next decode).
-void np_free_buffers(void) {
-    pthread_mutex_lock(&g_pool_mu);
-    for (int i = 0; i < g_pool_n; i++) free(g_pool[i].p);
-    g_pool_n = 0;
-    pthread_mutex_unlock(&g_pool_mu);
-}
+void np_free_buffers(void) { nitro_buf_free_all(&g_bufs); }
 
 // Parallel inflate of the raw deflate stream d (dl bytes, padded) into out.
 // Returns 0 if the result is complete and its Adler-32 matches.
