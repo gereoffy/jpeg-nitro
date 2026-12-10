@@ -5,6 +5,9 @@
 #include "nitropng.h"   // np_zlib_decompress: Deflate
 #include "nitro_os.h"   // parallel loop (a thread pool)
 #include "tiff.h"       // the TIFF directory (shared with nitrodng, nitrojpeg ...)
+#include "nitrojpeg.h"   // JPEG compression: lossy
+#include "nitrodng.h"    // JPEG compression: lossless (ndng_ljpeg_*)
+#include "nitro_convert.h"   // nc_jpeg_to_bgra
 
 #include <pthread.h>
 #include <stdlib.h>
@@ -46,7 +49,7 @@ int nt_read_info(const uint8_t *data, size_t len, nt_info *in) {
     for (uint32_t k = 1; bs.found && k < bs.count && k < (uint32_t)spp; k++)
         if ((int)tiff_u32(&t, bs, k) != bps) return -1;   // (mixed sample sizes)
     int phot = (int)get(&t, ifd, 262, spp >= 3 ? 2 : 1);
-    int color = phot == 2 ? 3 : phot == 5 ? 4 : 1;
+    int color = phot == 2 || phot == 6 ? 3 : phot == 5 ? 4 : 1;
     if (spp < color || spp > 8) return -1;
     in->bps = bps;
     in->spp = spp;
@@ -62,12 +65,28 @@ int nt_read_info(const uint8_t *data, size_t len, nt_info *in) {
         in->alpha = es == 1 || es == 2 ? (int)es : 0;   // (0: an extra channel, not transparency)
     }
     // what is decoded
-    int ccitt = comp == 2 || comp == 3 || comp == 4;
-    if (!(comp == 1 || comp == 5 || comp == 8 || comp == 32946 || comp == 32773 || ccitt)) return -1;
+    int ccitt = comp == 2 || comp == 3 || comp == 4, jpeg = comp == 6 || comp == 7;
+    if (!(comp == 1 || comp == 5 || comp == 8 || comp == 32946 || comp == 32773 || ccitt || jpeg)) return -1;
+    if (jpeg) {   // every strip / tile a JPEG (7), or one JPEG for the image (6): its own colours and sample size
+        if (!(phot == 1 || phot == 2 || phot == 6) || spp > color + 1 || in->predictor != 1) return -1;   // (+ an alpha)
+        if (in->planar == 2 && phot == 6) return -1;   // (Y Cb Cr in planes of their own: not seen)
+        Entry jt = tag(&t, ifd, 347);
+        if (jt.found && (jt.type == 7 || jt.type == 1) && jt.count >= 4) in->jtab_pos = jt.pos, in->jtab_len = jt.count;
+        uint32_t jo = get(&t, ifd, 513, 0);
+        if (comp == 6) {   // (the old way: only where JPEGInterchangeFormat points to a whole JPEG, its SOI)
+            uint32_t jl = get(&t, ifd, 514, 0);
+            if (!jo || jo + 2 > len || data[jo] != 0xFF || data[jo + 1] != 0xD8) return -1;
+            in->jif_pos = jo;
+            in->jif_len = jl && jl <= len - jo ? jl : (uint32_t)(len - jo);
+            in->cw = w, in->ch = h, in->across = in->down = in->nchunks = 1;
+            return 0;
+        }
+    }
     if (ccitt && !(bps == 1 && spp == 1 && phot <= 1)) return -1;
     if (comp == 3 && (in->t4options & ~5)) return -1;   // (uncompressed mode: not handled)
     if (comp == 4 && (in->t4options & 2)) return -1;
-    if (phot == 0 || phot == 1) {
+    if (jpeg) {   // (the JPEG's own sample size: when decoded)
+    } else if (phot == 0 || phot == 1) {
         if (bps != 1 && bps != 2 && bps != 4 && bps != 8 && bps != 16) return -1;
         if (bps < 8 && spp != 1) return -1;
     } else if (phot == 3) {
@@ -114,6 +133,12 @@ int nt_read_info(const uint8_t *data, size_t len, nt_info *in) {
     in->off_type = offs.type;
     in->cnt_pos = cnts.pos;
     in->cnt_type = cnts.type;
+    if (comp == 1 && bps == 16) {   // 16 bits a sample said, yet the strips / tiles hold exactly 8: read as 8 (some writers)
+        uint64_t total = 0, eight = in->tiled ? (uint64_t)in->cw * in->ch * in->across * in->down * spp : (uint64_t)w * h * spp;
+        for (int i = 0; i < in->nchunks; i++)
+            total += cnts.type == 3 ? t16(&t, cnts.pos + 2 * (size_t)i) : t32(&t, cnts.pos + 4 * (size_t)i);
+        if (total == eight) in->bps = 8;
+    }
     return 0;
 }
 
@@ -576,9 +601,160 @@ static void convert_row(const nt_info *in, const uint8_t *const *src, int P, con
     }
 }
 
+// ---------------------------------------------------------------------------
+// JPEG compression
+
+static uint8_t clamp8(int v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }
+
+// A chunk's decoded samples (8 bits; sw x sh pixels of nc components, one after the other) into dst at (x0, y0), at most
+// vw x vh of them: plane >= 0, that sample of a picture of planes (TIFF's PlanarConfiguration 2), else whole pixels.
+// Grey or RGB as the TIFF says, Y Cb Cr converted; an alpha sample into the 4th byte (applied after: jpeg_alpha).
+static void put_samples(const nt_info *in, int plane, const uint8_t *s, int nc, int sw, int sh, uint8_t *dst, size_t pitch, int x0,
+                        int y0, int vw, int vh) {
+    int grey = in->photometric == 1;
+    for (int y = 0; y < MIN(vh, sh); y++)
+        for (int x = 0; x < MIN(vw, sw); x++) {
+            const uint8_t *p = s + ((size_t)y * sw + x) * nc;
+            uint8_t *o = dst + pitch * (size_t)(y0 + y) + (size_t)(x0 + x) * 4;
+            if (plane >= 0) {
+                if (plane == (grey ? 1 : 3)) o[3] = p[0];
+                else if (grey) o[0] = o[1] = o[2] = p[0];
+                else if (plane < 3) o[2 - plane] = p[0];
+            } else if (grey) {
+                o[0] = o[1] = o[2] = p[0];
+                o[3] = nc > 1 ? p[1] : 255;
+            } else {
+                int r = p[0], g = p[1], b = p[2];
+                if (in->photometric == 6) {   // (Y Cb Cr, full range)
+                    double Y = r, cb = g - 128.0, cr = b - 128.0;
+                    r = (int)(Y + 1.402 * cr + 0.5), g = (int)(Y - 0.344136 * cb - 0.714136 * cr + 0.5), b = (int)(Y + 1.772 * cb + 0.5);
+                }
+                o[0] = clamp8(b), o[1] = clamp8(g), o[2] = clamp8(r), o[3] = nc > 3 ? p[3] : 255;
+            }
+        }
+}
+
+// One strip / tile's JPEG (c, n; the shared JPEGTables put in after its SOI) into B G R X at (x0, y0) of dst, at most
+// vw x vh pixels of it (plane: as put_samples). Lossy (8 or 12 bits: nitrojpeg) or lossless (nitrodng's decoder).
+// 0 on success.
+static int jpeg_chunk(const uint8_t *data, const nt_info *in, const uint8_t *c, size_t n, uint8_t *dst, size_t pitch, int x0,
+                      int y0, int vw, int vh, int plane, int nthreads) {
+    uint8_t *own = NULL;
+    const uint8_t *tb = data + in->jtab_pos;
+    size_t tl = in->jtab_len;
+    if (tl >= 4 && n >= 2 && c[0] == 0xFF && c[1] == 0xD8 && tb[0] == 0xFF && tb[1] == 0xD8) {   // SOI, the tables, the rest
+        tl -= tb[tl - 2] == 0xFF && tb[tl - 1] == 0xD9 ? 4 : 2;   // (without the tables' SOI and EOI)
+        own = malloc(n + tl + 16);
+        if (!own) return -1;
+        memcpy(own, c, 2);
+        memcpy(own + 2, tb + 2, tl);
+        memcpy(own + 2 + tl, c + 2, n - 2);
+        c = own, n += tl;
+    }
+    int want = plane >= 0 ? 1 : in->spp;   // (the components the JPEG must have)
+    int rc = -1, lw, lh, lnc, prec;
+    if (!ndng_ljpeg_info(c, n, &lw, &lh, &lnc, &prec)) {   // lossless: 2 .. 16-bit samples
+        size_t np = (size_t)lw * lh * lnc;
+        uint16_t *s = lnc == want && (uint64_t)lw * lh <= (1u << 28) ? malloc(np * 2 + 16) : NULL;
+        uint8_t *s8 = s ? malloc(np + 16) : NULL;
+        if (s8 && !ndng_ljpeg_decode(c, n, s, lw * lnc, lh, (size_t)lw * lnc, NDNG_LJPEG_PARALLEL)) {
+            int sh = prec > 8 ? prec - 8 : 0, up = prec < 8 ? 8 - prec : 0;
+            for (size_t i = 0; i < np; i++) s8[i] = (uint8_t)((s[i] >> sh) << up);
+            put_samples(in, plane, s8, lnc, lw, lh, dst, pitch, x0, y0, vw, vh);
+            rc = 0;
+        }
+        free(s);
+        free(s8);
+        free(own);
+        return rc;
+    }
+    nj_info fi;   // lossy: the colours by the Photometric tag (RGB: as stored, only an Adobe marker says otherwise)
+    if (nj_read_info(c, n, &fi, in->photometric == 2 ? NJ_CS_RGB_ADOBE : NJ_CS_YCC) || fi.ncomp != want ||
+        (uint64_t)fi.width * fi.height > (1u << 28) || !(fi.bits == 12 || fi.ncomp == 4 ? 1 : fi.supported || fi.rgb)) {
+        free(own);
+        return -1;
+    }
+    uint8_t *pl[4] = {NULL, NULL, NULL, NULL}, *planes[4] = {NULL, NULL, NULL, NULL};
+    size_t pitches[4] = {0, 0, 0, 0};
+    int ok = 1;
+    for (int k = 0; k < fi.ncomp && ok; k++) {
+        pitches[k] = (size_t)fi.plane_w[k];
+        planes[k] = pl[k] = malloc(pitches[k] * fi.plane_h[k] * (fi.bits == 12 ? 2 : 1) + 64);
+        ok = pl[k] != NULL;
+    }
+    if (ok && fi.bits == 12) {   // 12 bits: the planes of 16-bit samples, then to 8 bits in place
+        uint16_t *p16[4] = {(uint16_t *)pl[0], (uint16_t *)pl[1], (uint16_t *)pl[2], (uint16_t *)pl[3]};
+        size_t pitch16[4] = {pitches[0] * 2, pitches[1] * 2, pitches[2] * 2, pitches[3] * 2};
+        ok = !nj_decode_planes16(c, n, &fi, p16, pitch16, nthreads, NULL);
+        for (int k = 0; ok && k < fi.ncomp; k++)
+            for (size_t i = 0; i < pitches[k] * fi.plane_h[k]; i++) pl[k][i] = (uint8_t)(MIN(p16[k][i], 4095) >> 4);
+        fi.rgb = in->photometric == 2;   // (nj_read_info says rgb for 8 bits only)
+    } else if (ok) {
+        ok = !nj_decode_planes(c, n, &fi, planes, pitches, nthreads, NULL);
+    }
+    if (ok && plane < 0 && (fi.ncomp == 1 || fi.ncomp == 3)) {   // grey, RGB or Y Cb Cr: the shared conversion (smooth chroma)
+        uint8_t *bgra = malloc((size_t)fi.width * fi.height * 4);
+        if (bgra) {
+            nc_jpeg_to_bgra(&fi, planes, pitches, 0, NULL, bgra, (size_t)fi.width * 4);
+            for (int y = 0; y < MIN(vh, fi.height); y++)
+                memcpy(dst + pitch * (size_t)(y0 + y) + (size_t)x0 * 4, bgra + (size_t)y * fi.width * 4, (size_t)MIN(vw, fi.width) * 4);
+            free(bgra);
+            rc = 0;
+        }
+    } else if (ok) {   // a plane's one sample, or 4 (RGB + alpha): the samples as they are, nearest
+        int nc = fi.ncomp, W = MIN(vw, fi.width), H = MIN(vh, fi.height);
+        uint8_t *s8 = malloc((size_t)W * H * nc + 16);
+        if (s8) {
+            for (int y = 0; y < H; y++)
+                for (int x = 0; x < W; x++)
+                    for (int k = 0; k < nc; k++)
+                        s8[((size_t)y * W + x) * nc + k] = pl[k][(size_t)(y * fi.v[k] / fi.vmax) * pitches[k] + (size_t)(x * fi.h[k] / fi.hmax)];
+            put_samples(in, plane, s8, nc, W, H, dst, pitch, x0, y0, vw, vh);
+            free(s8);
+            rc = 0;
+        }
+    }
+    for (int k = 0; k < 4; k++) free(pl[k]);
+    free(own);
+    return rc;
+}
+
+// The alpha the JPEG chunks put in the 4th byte, applied as for the other compressions: unassociated multiplied in, an
+// associated one as it is (over black), an extra sample ignored.
+static void jpeg_alpha(const nt_info *in, uint8_t *dst, size_t pitch) {
+    for (int y = 0; y < in->height; y++)
+        for (int x = 0; x < in->width; x++) {
+            uint8_t *o = dst + pitch * (size_t)y + (size_t)x * 4;
+            if (in->alpha == 2)
+                for (int k = 0; k < 3; k++) o[k] = (uint8_t)((o[k] * o[3] + 127) / 255);
+            o[3] = 255;
+        }
+}
+
 int nt_decode(const uint8_t *data, size_t len, const nt_info *in, uint8_t *bgrx, size_t pitch, int nthreads) {
     pthread_once(&g_once, init_tables);
     Tiff t = {data, len, in->le};
+    if (in->compression == 6 || in->compression == 7) {   // JPEG: each strip / tile straight into the picture, in parallel
+        int w = in->width, h = in->height;
+        for (int y = 0; y < h; y++) memset(bgrx + pitch * (size_t)y, 0, (size_t)w * 4);   // (a part no JPEG covers: black)
+        volatile int err = 0, *errp = &err;
+        if (in->compression == 6) {
+            err = jpeg_chunk(data, in, data + in->jif_pos, in->jif_len, bgrx, pitch, 0, 0, w, h, -1, nthreads);
+        } else {
+            int one = in->nchunks == 1 ? nthreads : 1, per = in->across * in->down;
+            nitro_parallel_n((size_t)in->nchunks, nthreads, ^(size_t i) {
+                const uint8_t *c;
+                size_t n;
+                int k = (int)i % per, ty = k / in->across, tx = k % in->across, x0 = tx * in->cw, y0 = ty * in->ch;
+                if (*errp || chunk(&t, in, (int)i, &c, &n) ||
+                    jpeg_chunk(data, in, c, n, bgrx, pitch, x0, y0, MIN(in->cw, w - x0), MIN(in->ch, h - y0),
+                               in->planar == 2 ? (int)i / per : -1, one))
+                    *errp = 1;
+            });
+        }
+        if (!err && in->spp > in->color) jpeg_alpha(in, bgrx, pitch);
+        return err ? -1 : 0;
+    }
     int w = in->width, h = in->height, P = in->planar == 2 ? in->spp : 1, sp = P > 1 ? 1 : in->spp;
     size_t prow = ((size_t)w * sp * in->bps + 7) / 8;   // bytes per row of a plane
     uint8_t cmap[256][3];

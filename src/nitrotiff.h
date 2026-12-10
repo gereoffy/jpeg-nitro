@@ -5,12 +5,16 @@
 // parallel, an uncompressed image is converted straight from the file, in parallel too.
 //
 // Compression: none, PackBits, LZW, Deflate (through nitropng's inflate), each with the
-// horizontal predictor; CCITT G3 (MH, T.4 1D / 2D) and G4 (T.6) for bilevel images.
+// horizontal predictor; CCITT G3 (MH, T.4 1D / 2D) and G4 (T.6) for bilevel images; JPEG (TIFF
+// Technical Note 2, compression 7: every strip / tile a JPEG, with the shared JPEGTables; the old
+// compression 6 where JPEGInterchangeFormat points to a whole JPEG): grey, RGB or YCbCr, with an alpha,
+// in planes of their own too, 8 or 12-bit (nitrojpeg) and lossless (nitrodng's decoder). An uncompressed
+// image said to be 16-bit whose strips hold exactly 8 bits a sample is read as 8-bit.
 // Samples: 1 / 2 / 4 / 8 / 16-bit gray (black or white is zero) and palette (up to 8 bits),
 // 8 / 16-bit RGB and CMYK (naive conversion, no profile); an alpha channel (associated or not)
 // is applied over black; chunky or planar. The 16-bit samples are rounded to 8 bits.
-// Not handled (returns an error: the viewers use the system's decoder): JPEG compression,
-// YCbCr, floating point and 32-bit samples, BigTIFF.
+// Not handled (returns an error: the viewers use the system's decoder): YCbCr without JPEG,
+// floating point and 32-bit samples, BigTIFF.
 #ifndef NITROTIFF_H
 #define NITROTIFF_H
 
@@ -30,6 +34,8 @@ typedef struct {
     int across, down, nchunks;     // chunks per plane: across x down; all: x samples when planar
     uint32_t off_pos, off_type, cnt_pos, cnt_type;   // StripOffsets / TileOffsets and the byte counts
     uint32_t cmap_pos;   // ColorMap: 3 x 2^bps SHORTs
+    uint32_t jtab_pos, jtab_len;   // JPEG: JPEGTables (the strips' shared tables), if any
+    uint32_t jif_pos, jif_len;     // compression 6: the whole JPEG (JPEGInterchangeFormat)
 } nt_info;
 
 // Parses the TIFF structure. Returns 0 if nitrotiff can decode the image.
