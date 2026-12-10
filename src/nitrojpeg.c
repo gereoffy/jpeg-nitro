@@ -16,6 +16,7 @@
 #include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stddef.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -92,22 +93,27 @@ static void parallel_for(size_t n, void (^body)(size_t)) {
 typedef struct {
     int present;
     uint16_t look[1 << LOOK];   // (codelen << 8) | symbol, 0 = not in table
-    uint16_t aclook[1 << LOOK]; // AC skip: (codelen + extra bits) << 8 | k increment
+#ifdef NJ_REFERENCE
+    uint16_t aclook[1 << LOOK]; // AC skip: (codelen + extra bits) << 8 | k increment (the reference engine's)
+#endif
     int32_t acfast[1 << LOOK];  // AC full decode when code + value fit in LOOK bits:
                                 // value << 16 | kinc << 8 | total bits; kinc 0 = EOB, 0x40 = ZRL
     int32_t maxcode[18];
     int32_t valoff[18];
     uint8_t huffval[256];
-    uint16_t ehufco[256];       // encoder tables (DC re-encoding)
+#ifdef NJ_REFERENCE
+    uint16_t ehufco[256];       // encoder tables (DC re-encoding: the reference engine's)
     uint8_t ehufsi[256];
+#endif
 } HuffTable;
 
 static inline int extend(unsigned v, int s) {
     return v < (1u << (s - 1)) ? (int)v - (1 << s) + 1 : (int)v;
 }
 
-static int build_huff(HuffTable *t, const uint8_t bits[17], const uint8_t *vals, int nvals) {
-    memset(t, 0, sizeof *t);
+// A DHT table: checked, then (fill) built; without fill only marked present (nj_read_info: the header's facts).
+// ac: an AC table (acfast only for those: a DC table's is never read).
+static int build_huff(HuffTable *t, const uint8_t bits[17], const uint8_t *vals, int nvals, int fill, int ac) {
     uint16_t huffcode[256];
     uint8_t huffsize[256];
     int k = 0;
@@ -124,6 +130,11 @@ static int build_huff(HuffTable *t, const uint8_t bits[17], const uint8_t *vals,
         code <<= 1;
     }
     if (k != nvals) return -1;
+    if (!fill) {
+        t->present = 1;
+        return 0;
+    }
+    memset(t, 0, sizeof *t);
     memcpy(t->huffval, vals, nvals);
     int p = 0;
     for (int l = 1; l <= 16; l++) {
@@ -138,17 +149,23 @@ static int build_huff(HuffTable *t, const uint8_t bits[17], const uint8_t *vals,
     t->maxcode[17] = 0x7FFFFFFF;
     for (int i = 0; i < k; i++) {
         uint8_t sym = vals[i];
+#ifdef NJ_REFERENCE
         t->ehufco[sym] = huffcode[i];
         t->ehufsi[sym] = huffsize[i];
+#endif
         int l = huffsize[i];
         if (l > LOOK) continue;
         int r = sym >> 4, s = sym & 15;
+#ifdef NJ_REFERENCE
         int kinc = s ? r + 1 : (r == 15 ? 16 : 64);
+#endif
         int first = huffcode[i] << (LOOK - l), cnt = 1 << (LOOK - l);
         for (int j = 0; j < cnt; j++) {
             t->look[first + j] = (uint16_t)(l << 8 | sym);
+#ifdef NJ_REFERENCE
             t->aclook[first + j] = (uint16_t)((l + s) << 8 | kinc);
-            if (l + s <= LOOK) {
+#endif
+            if (ac && l + s <= LOOK) {
                 int32_t e;
                 if (s) {
                     unsigned v = (unsigned)((first + j) >> (LOOK - l - s)) & ((1u << s) - 1);
@@ -248,8 +265,12 @@ static int hdr_append(Jpeg *j, const uint8_t *p, size_t n) {   // never fails: o
 static inline int hdr_append(Jpeg *j, const uint8_t *p, size_t n) { (void)j; (void)p; (void)n; return 0; }
 #endif
 
-static int parse(const uint8_t *d, size_t len, Jpeg *j) {
-    memset(j, 0, sizeof *j);
+// The headers into j; tables 0: the Huffman tables only checked, not built (nj_read_info). The state is cleared but
+// for the tables (8 of 12 KB: built when read, else marked absent).
+static int parse(const uint8_t *d, size_t len, Jpeg *j, int tables) {
+    memset(j, 0, offsetof(Jpeg, dc));
+    memset((char *)j + offsetof(Jpeg, nblocks), 0, sizeof *j - offsetof(Jpeg, nblocks));
+    for (int k = 0; k < 4; k++) j->dc[k].present = j->ac[k].present = 0;
     j->data = d;
     j->len = len;
     nj_info *fi = &j->info;
@@ -304,7 +325,7 @@ static int parse(const uint8_t *d, size_t len, Jpeg *j) {
                 int tc, th, n;
                 uint8_t bits[17];
                 if (dht_entry(seg, sl, q, &tc, &th, bits, &n)) return -1;
-                if (build_huff(tc ? &j->ac[th] : &j->dc[th], bits, seg + q + 17, n)) return -1;
+                if (build_huff(tc ? &j->ac[th] : &j->dc[th], bits, seg + q + 17, n, tables, tc)) return -1;
                 q += 17 + n;
             }
             if (hdr_append(j, d + pos - 2, L + 2)) return -1;
@@ -497,7 +518,7 @@ int nj_find_embedded(const uint8_t *data, size_t len, size_t *offset, size_t *si
 int nj_read_info(const uint8_t *data, size_t len, nj_info *info) {
     Jpeg *j = malloc(sizeof *j);
     if (!j) return -1;
-    int rc = parse(data, len, j);
+    int rc = parse(data, len, j, 0);
     *info = j->info;
     free(j);
     return rc;
@@ -878,7 +899,7 @@ static int nj_decode(const uint8_t *data, size_t len, const Output *o, int nthre
     if (!st) st = &dummy;
     memset(st, 0, sizeof *st);
     Jpeg *j = malloc(sizeof *j);
-    if (!j || parse(data, len, j) || !(j->info.supported || j->info.rgb) || j->progressive || j->hdr_overflow) { free(j); return -1; }
+    if (!j || parse(data, len, j, 1) || !(j->info.supported || j->info.rgb) || j->progressive || j->hdr_overflow) { free(j); return -1; }
     const nj_info *fi = &j->info;
     if (nthreads <= 0) nthreads = 4 * nitro_ncpu();   // many more pieces than cores: dynamic load balance (see README)
     const int R = fi->mcu_rows, mpr = fi->mcus_per_row;
@@ -1842,7 +1863,7 @@ static int nj_decode_prog(const Jpeg *j, const uint8_t *data, size_t len, const 
 
 static int nj_decode_own(const uint8_t *data, size_t len, const Output *o, int nthreads, nj_stats *st) {
     Jpeg *j = malloc(sizeof *j);
-    if (!j || parse(data, len, j) || !(o->bits12 ? j->seq12 : j->info.supported || j->info.rgb)) { free(j); return -1; }
+    if (!j || parse(data, len, j, 1) || !(o->bits12 ? j->seq12 : j->info.supported || j->info.rgb)) { free(j); return -1; }
     if (j->progressive) {
         int r = nj_decode_prog(j, data, len, o, st);
         free(j);
@@ -2108,7 +2129,7 @@ static int prog_layout(Prog *P) {
                 if (P->ntabs == (int)(sizeof P->tabs / sizeof *P->tabs)) return -1;
                 HuffTable *t = malloc(sizeof *t);
                 P->tabs[P->ntabs++] = t;
-                if (!t || build_huff(t, b, seg + q + 17, n)) return -1;
+                if (!t || build_huff(t, b, seg + q + 17, n, 1, tc)) return -1;
                 if (tc) ac[th] = t; else dc[th] = t;
                 q += 17 + n;
             }
