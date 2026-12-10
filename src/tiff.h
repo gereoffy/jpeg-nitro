@@ -32,9 +32,10 @@ typedef struct {
 
 static const int tiff_type_size[14] = {0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8, 4};   // (13: IFD, an offset)
 
-// The entry of tag `want` in the directory at ifd: found = 0 if it is not there, has an unknown
-// type, an absurd count, or its values lie beyond the data.
-static inline Entry tag(const Tiff *t, uint32_t ifd, unsigned want) {
+// The entry of tag `want` in the directory at ifd, anywhere in the data (also at 0: a directory on its own, as
+// nt_dir_size gets it): found = 0 if it is not there, has an unknown type, an absurd count, or its values lie
+// beyond the data.
+static inline Entry tiff_dir_entry(const Tiff *t, uint32_t ifd, unsigned want) {
     Entry e = {0, 0, 0, 0};
     if ((size_t)ifd + 2 > t->len) return e;
     uint32_t n = t16(t, ifd);
@@ -51,6 +52,17 @@ static inline Entry tag(const Tiff *t, uint32_t ifd, unsigned want) {
         return e;
     }
     return e;
+}
+
+// In a TIFF file or Exif block, 8 bytes of header first: a directory at ifd 0 - 7 is none (a missing one's 0,
+// or a damaged offset), not the header read as one (its byte order mark would count 0x4949 entries).
+static inline int tiff_ifd_ok(uint32_t ifd) { return ifd >= 8; }
+
+// The entry of tag `want` in the directory at ifd of a TIFF file or Exif block (tiff_dir_entry; none in the
+// header).
+static inline Entry tag(const Tiff *t, uint32_t ifd, unsigned want) {
+    if (!tiff_ifd_ok(ifd)) return (Entry){0, 0, 0, 0};
+    return tiff_dir_entry(t, ifd, want);
 }
 
 // the k-th value of an entry: BYTE / SHORT / LONG / IFD (0 for the other types)
@@ -93,7 +105,9 @@ static inline double tiff_val(const Tiff *t, Entry e, uint32_t k) {
 }
 
 // the directory after ifd (0: none, or beyond the data)
-static inline uint32_t tiff_next_ifd(const Tiff *t, uint32_t ifd) { return t32(t, ifd + 2 + 12 * (size_t)t16(t, ifd)); }
+static inline uint32_t tiff_next_ifd(const Tiff *t, uint32_t ifd) {
+    return tiff_ifd_ok(ifd) ? t32(t, ifd + 2 + 12 * (size_t)t16(t, ifd)) : 0;
+}
 
 // The Orientation tag (0x112) of an Exif block (a TIFF structure, with or without the "Exif\0\0"
 // header of a JPEG's APP1 segment / a WebP's EXIF chunk): 1..8, 1 if none.

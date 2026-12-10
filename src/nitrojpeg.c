@@ -422,7 +422,6 @@ static int parse(const uint8_t *d, size_t len, Jpeg *j) {
 // The first value (SHORT or LONG) of a tag in a TIFF directory, 0 if the tag is missing; *count
 // (if wanted) its number of values, *where the offset of its value(s).
 static uint32_t tiff_tag(const Tiff *t, uint32_t ifd, unsigned want, uint32_t *count, uint32_t *where) {
-    if (ifd < 8) return 0;
     Entry e = tag(t, ifd, want);
     if (!e.found) return 0;
     if (count) *count = e.count;

@@ -14,9 +14,9 @@
 // ---------------------------------------------------------------------------
 // TIFF structure (tiff.h)
 
+static uint32_t first(const Tiff *t, Entry e, uint32_t def) { return e.found && e.count ? tiff_u32(t, e, 0) : def; }
 static uint32_t get(const Tiff *t, uint32_t ifd, unsigned want, uint32_t def) {   // the first value, or def
-    Entry e = tag(t, ifd, want);
-    return e.found && e.count ? tiff_u32(t, e, 0) : def;
+    return first(t, tag(t, ifd, want), def);
 }
 
 int nt_read_info(const uint8_t *data, size_t len, nt_info *in) {
@@ -119,8 +119,8 @@ int nt_read_info(const uint8_t *data, size_t len, nt_info *in) {
 
 int nt_dir_size(const uint8_t *dir, size_t n, int le, int *width, int *height, int *orientation) {
     Tiff t = {dir, n, le};   // (the directory itself: at 0)
-    int w = (int)get(&t, 0, 256, 0), h = (int)get(&t, 0, 257, 0);
-    uint32_t v = get(&t, 0, 274, 1);
+    int w = (int)first(&t, tiff_dir_entry(&t, 0, 256), 0), h = (int)first(&t, tiff_dir_entry(&t, 0, 257), 0);
+    uint32_t v = first(&t, tiff_dir_entry(&t, 0, 274), 1);
     int o = v >= 1 && v <= 8 ? (int)v : 1;
     if (w <= 0 || h <= 0) return -1;
     *width = w;
