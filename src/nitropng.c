@@ -24,6 +24,8 @@ static inline uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (u
 #define INFLATE_BYTES (160 << 10)    // compressed data in a chunk of the parallel inflate (from 480 KB: 3 chunks)
 #define UNFILTER_BYTES (256 << 10)   // filtered rows (not None) a worker of the filter reversal has
 #define BGRX_BYTES (8 << 10)         // decoded rows in a band of the BGRX conversion (at most 4 bands a CPU)
+#define PIPE_BYTES (100 << 10)       // compressed data from which a second thread reverses the filters behind the
+                                     // inflate (inflate_unfilter_pipe), up to 3 inflate chunks (640 KB)
 
 // ---------------------------------------------------------------------------
 // PNG container
@@ -852,11 +854,15 @@ void np_free_buffers(void) { nitro_buf_free_all(&g_bufs); }
 
 // Parallel inflate of the raw deflate stream d (dl bytes, padded) into out.
 // Returns 0 if the result is complete and its Adler-32 matches.
+static int inflate_chunks(size_t dl, int nthreads) {   // the chunks the parallel inflate cuts dl bytes into
+    int N = g_chunks > 0 ? g_chunks : (nthreads > 0 ? nthreads : nitro_ncpu());
+    return (size_t)N > dl / INFLATE_BYTES ? (int)(dl / INFLATE_BYTES) : N;
+}
+
 static int inflate_parallel(const uint8_t *d, size_t dl, const uint8_t *ztrail_base, size_t zlen, uint8_t *out,
                             size_t outlen, int nthreads, np_stats *st) {
-    int N = g_chunks > 0 ? g_chunks : (nthreads > 0 ? nthreads : nitro_ncpu());
+    int N = inflate_chunks(dl, nthreads);
     uint64_t bits = (uint64_t)dl * 8;
-    if ((size_t)N > dl / INFLATE_BYTES) N = (int)(dl / INFLATE_BYTES);
     if (N < 3) {   // (too small to cut: on the calling thread; two chunks were as often slower as faster)
         st->chunks = 1;
         return inflate_seq(ztrail_base, zlen, out, outlen);
@@ -954,6 +960,63 @@ fail:
 }
 
 // ---------------------------------------------------------------------------
+// A stream of up to 3 inflate chunks (np_decode): inflated on one thread while another reverses the filters
+// (and sums the Adler-32) of the rows behind it, so the two overlap. In place: a row is taken once the inflate is
+// 32 KB past its end, out of reach of its back-references. The jobs wait only for the one before them: on one
+// thread they run one after the other. Returns 0 if the stream is complete, its checksum matches and every filter
+// is known.
+static int inflate_unfilter_pipe(const uint8_t *z, size_t zlen, uint8_t *out, const np_info *fi) {
+    Tables *t = malloc(sizeof *t);
+    if (!t) return -1;
+    const size_t rs = fi->stride + 1, outlen = fi->raw_size;
+    const int H = fi->height;
+    size_t produced = 0, trailer = 0, *const pprod = &produced, *const ptrail = &trailer;   // (no __block: no blocks
+    int state = 0, bad = 0, *const pstate = &state, *const pbad = &bad;                    //  runtime outside macOS)
+    uint32_t adler = 1, *const padler = &adler;
+    nitro_parallel(2, ^(size_t job) {
+        if (job == 0) {   // inflate, publishing its progress after each block
+            BR r;
+            br_init(&r, z + 2, zlen - 2, 0);
+            size_t pos = 0;
+            int final = 0;
+            while (!final) {
+                if (inflate8_one(&r, out, &pos, outlen, t, &final)) {
+                    __atomic_store_n(pstate, -1, __ATOMIC_RELEASE);
+                    return;
+                }
+                __atomic_store_n(pprod, pos, __ATOMIC_RELEASE);
+            }
+            *ptrail = (size_t)((br_pos(&r) + 7) / 8) + 2;   // the Adler-32: byte-aligned after the last block
+            __atomic_store_n(pstate, pos == outlen ? 1 : -1, __ATOMIC_RELEASE);
+            return;
+        }
+        uint32_t a = 1;   // the rows behind it: their checksum (before they change), then their filters
+        unsigned spins = 0;
+        for (int y = 0; y < H;) {
+            int st = __atomic_load_n(pstate, __ATOMIC_ACQUIRE);
+            if (st < 0) return;
+            size_t got = __atomic_load_n(pprod, __ATOMIC_ACQUIRE);
+            size_t avail = st ? outlen : got > 32768 ? got - 32768 : 0;
+            int ready = (int)(avail / rs);
+            if (ready <= y) {
+                cpu_relax();
+                if (++spins > 4096) { sched_yield(); spins = 0; }
+                continue;
+            }
+            for (; y < ready; y++) {
+                uint8_t *row = out + (size_t)y * rs;
+                a = adler32(a, row, rs);
+                if (row[0] > 4) { *pbad = 1; return; }
+                unfilter_seg(row + 1, y ? row + 1 - rs : NULL, 0, fi->stride, fi->bpp, row[0]);
+            }
+        }
+        *padler = a;
+    });
+    free(t);
+    return state == 1 && !bad && trailer + 4 <= zlen && adler == be32(z + trailer) ? 0 : -1;
+}
+
+// ---------------------------------------------------------------------------
 // plain zlib streams (used by nitropsd): parallel inflate + Adler-32 check
 
 int np_zlib_decompress(const uint8_t *zin, size_t zlen, uint8_t *out, size_t outlen, int nthreads) {
@@ -987,6 +1050,20 @@ int np_decode(const uint8_t *data, size_t len, const np_info *fi, uint8_t *out, 
     int rc = -1;
     if (!zlib_header_ok(z, zlen)) goto done;
     st->parse_ms = nitro_now_ms() - t0;
+    // A PNG of 100 - 640 KB: the pipeline is faster than one thread from about 100 KB, and up to 3 inflate chunks' worth
+    // faster than the parallel inflate and filter reversal (macOS and Linux: 3 chunks 2 - 11%; from 4 - 5, 935 KB,
+    // 13 - 25% slower). Not palette pictures, nor those of fewer than 8 bits: written with no filters as a rule
+    // (libpng's advice), the second thread would only sum the checksum.
+    if (nthreads != 1 && inflate_chunks(zlen - 2, nthreads) < 4 && zlen >= PIPE_BYTES && fi->color_type != 3 &&
+        fi->bit_depth >= 8) {
+        double t1 = nitro_now_ms();
+        if (inflate_unfilter_pipe(z, zlen, out, fi)) goto done;
+        st->inflate_ms = nitro_now_ms() - t1;   // (the filters with it)
+        st->chunks = 1;
+        st->mode = 1;
+        rc = 0;
+        goto done;
+    }
     if (nthreads != 1) {
         double t1 = nitro_now_ms();
         if (inflate_parallel(z + 2, zlen - 2, z, zlen, out, fi->raw_size, nthreads, st)) goto done;
