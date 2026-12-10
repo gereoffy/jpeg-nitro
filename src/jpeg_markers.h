@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 A'rpi - part of jpeg-nitro (https://github.com/gereoffy/jpeg-nitro)
+// jpeg_markers.h (internal): walking a JPEG stream's marker segments - shared by nitrojpeg, nitrodng (lossless
+// JPEG), nitrodicom and the macOS viewer. As forgiving as nitrojpeg always was (show what can be decoded): bytes
+// between segments that are not a marker are skipped, fill bytes (0xFF) too; SOI, TEM and RST0..7 carry no length
+// and are passed over. Header-only.
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct {
+    const uint8_t *d;
+    size_t len;
+    size_t pos;   // where the search for the next marker starts: past the last segment (for SOS: its scan data)
+} JpegWalk;
+
+// Starts a walk after the stream's SOI; 0 if the data does not begin with one.
+static inline int jw_start(JpegWalk *w, const uint8_t *d, size_t len) {
+    w->d = d;
+    w->len = len;
+    w->pos = 2;
+    return len >= 4 && d[0] == 0xFF && d[1] == 0xD8;
+}
+
+// The next segment: its marker (0xC0 ... 0xFE: SOFn, DHT, SOS, DQT, DRI, APPn ...); *seg its data after the length
+// bytes, *sl their count, *at (if not NULL) where the segment begins (its 0xFF: the segment is *sl + 4 bytes).
+// 0: none left (EOI, the data ended, or a length too short or past the end).
+static inline unsigned jw_next(JpegWalk *w, const uint8_t **seg, size_t *sl, size_t *at) {
+    const uint8_t *d = w->d;
+    size_t len = w->len, pos = w->pos;
+    for (;;) {
+        while (pos < len && d[pos] != 0xFF) pos++;   // (not a marker: skipped)
+        while (pos < len && d[pos] == 0xFF) pos++;   // (fill bytes)
+        if (pos + 2 >= len) return 0;
+        unsigned m = d[pos++];
+        if (m == 0xD8 || m == 0x01 || (m >= 0xD0 && m <= 0xD7)) continue;   // SOI, TEM, RSTn: no length
+        if (m == 0xD9) return 0;                                            // EOI
+        size_t L = (size_t)d[pos] << 8 | d[pos + 1];
+        if (L < 2 || pos + L > len) return 0;
+        if (at) *at = pos - 2;
+        *seg = d + pos + 2;
+        *sl = L - 2;
+        w->pos = pos + L;
+        return m;
+    }
+}

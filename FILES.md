@@ -13,6 +13,7 @@
 - `nitrowebp.c/.h`: lossy WebP (VP8) decoder
 - `nitrotiff.c/.h`: TIFF decoder (strips / tiles in parallel)
 - `tiff.h`: reading TIFF directories, shared by nitrotiff, nitrodng, nitrojpeg (raw files, EXIF), nitropng and nitrowebp
+- `jpeg_markers.h`: walking a JPEG stream's marker segments (garbage and fill bytes skipped), shared by nitrojpeg, nitrodng (lossless JPEG), nitrodicom and the macOS viewer
 - `nitrosvg.cpp/.h`: SVG with lunasvg and plutovg; a sprite of symbols as a sheet of them
 - `nitrodxf.cpp/.h`: DXF, our own reader, drawn with plutovg
 - `nitrodwg.cpp/.h`: DWG (R13 – R2018, not R2007), our own reader, for nitrodxf

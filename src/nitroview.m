@@ -39,6 +39,7 @@
 #include "nitro_prefetch.h"   // the image cache and background decoder (shared too)
 #include "nitro_view.h"       // the zoom / fit / pan arithmetic, a drawing's sharp detail, the window title (shared too)
 #include "nitro_help.h"       // the help text (shared too)
+#include "jpeg_markers.h"     // walking a JPEG's marker segments (shared with the decoders)
 #include <pthread/qos.h>
 #ifdef NV_DAV1D
 #include "nitroavif.h"    // optional AVIF decoding (dav1d)
@@ -227,23 +228,21 @@ static id srgb_space(void) {
 static NSData *jpeg_header_only(NSData *data) {
     static const char xmpext[] = "http://ns.adobe.com/xmp/extension/";
     const uint8_t *b = data.bytes;
-    size_t n = data.length, p = 2;
-    if (n < 4 || b[0] != 0xFF || b[1] != 0xD8) return nil;
+    JpegWalk jw;
+    if (!jw_start(&jw, b, data.length)) return nil;
     NSMutableData *out = [NSMutableData dataWithBytes:b length:2];
-    while (p + 4 <= n && b[p] == 0xFF) {
-        unsigned m = b[p + 1];
-        if (m == 0xFF) { p++; continue; }   // fill byte
-        size_t sl = 2 + ((size_t)b[p + 2] << 8 | b[p + 3]);
-        if (sl < 4 || p + sl > n) return nil;
-        int skip = m == 0xE1 && sl >= 4 + sizeof xmpext && !memcmp(b + p + 4, xmpext, sizeof xmpext);
-        if (!skip) [out appendBytes:b + p length:sl];
-        p += sl;
+    for (;;) {   // (jpeg_markers.h: garbage and fill bytes between the segments are left out)
+        const uint8_t *seg;
+        size_t sl, at;
+        unsigned m = jw_next(&jw, &seg, &sl, &at);
+        if (!m) return nil;
+        int skip = m == 0xE1 && sl >= sizeof xmpext && !memcmp(seg, xmpext, sizeof xmpext);
+        if (!skip) [out appendBytes:b + at length:sl + 4];
         if (m == 0xDA) {
             [out appendBytes:"\xFF\xD9" length:2];
             return out;
         }
     }
-    return nil;
 }
 
 // An embedded ICC profile as the colour space of RGB pixels: sRGB unless it is an RGB one (a gray or

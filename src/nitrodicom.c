@@ -3,6 +3,7 @@
 // nitrodicom: see nitrodicom.h
 #include "nitrodicom.h"
 #include "nitro_convert.h"   // nc_jpeg_to_bgra
+#include "jpeg_markers.h"   // the marker segments (shared with nitrojpeg, nitrodng ...)
 #include "nitro_num.h"       // nn_strtod: decimal strings read the same in every locale
 #include "nitro_os.h"        // parallel loop (a thread pool)
 #include "nitrodng.h"        // the lossless JPEG decoder
@@ -484,17 +485,14 @@ static size_t jumps(const uint16_t *p, int rowlen, int h, int nc) {
 // ids 1 2 3, or the last two with fewer samples), whatever the data set says.
 static int jpeg_frame(const uint8_t *s, size_t n, int *sof, int *prec, int *ycc) {
     int jfif = 0;
-    if (n < 4 || s[0] != 0xFF || s[1] != 0xD8) return -1;
-    for (size_t p = 2; p + 4 <= n;) {
-        if (s[p] != 0xFF) return -1;
-        int m = s[p + 1];
-        if (m == 0xFF) {
-            p++;
-            continue;
-        }
-        size_t l = (size_t)s[p + 2] << 8 | s[p + 3];
-        if (m == 0xDA || m == 0xD9 || l < 2 || p + 2 + l > n) return -1;
-        const uint8_t *seg = s + p + 4;
+    JpegWalk jw;
+    if (!jw_start(&jw, s, n)) return -1;
+    for (;;) {
+        const uint8_t *seg;
+        size_t sl;
+        unsigned m = jw_next(&jw, &seg, &sl, NULL);   // (jpeg_markers.h: garbage and fill bytes skipped)
+        if (!m || m == 0xDA) return -1;               // (no frame header before the scan)
+        size_t l = sl + 2;
         if (m == 0xE0 && l >= 7 && !memcmp(seg, "JFIF", 4)) jfif = 1;
         if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) {
             if (l < 8) return -1;
@@ -507,9 +505,7 @@ static int jpeg_frame(const uint8_t *s, size_t n, int *sof, int *prec, int *ycc)
             }
             return 0;
         }
-        p += 2 + l;
     }
-    return -1;
 }
 
 // The frame decoded. bgrx (may be NULL: then never written): where a lossy JPEG in colour goes.

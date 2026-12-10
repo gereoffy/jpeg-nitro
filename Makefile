@@ -92,7 +92,7 @@ NITROHEVC  ?= 0
 LIB_SRC    := src/nitrojpeg.c src/nitropng.c src/nitropsd.c src/nitroheic.c src/nitrodng.c src/nitrowebp.c \
               src/nitrotiff.c src/nitrojpx.c src/nitrojxl.c src/nitrodicom.c src/nitropcx.c src/nitro_load.c src/nitro_convert.c $(if $(filter 1,$(NITROHEVC)),src/nitrohevc.c)
 LIB_HDR    := src/nitrojpeg.h src/nitropng.h src/nitropsd.h src/nitroheic.h src/nitrohevc.h src/nitrodng.h src/nitrowebp.h \
-              src/nitrotiff.h src/nitrojpx.h src/nitrojxl.h src/nitrodicom.h src/nitropcx.h src/nitroavif.h src/nitro_load.h src/nitro_convert.h src/nitro_os.h src/nitro_num.h src/heif.h src/tiff.h
+              src/nitrotiff.h src/nitrojpx.h src/nitrojxl.h src/nitrodicom.h src/nitropcx.h src/nitroavif.h src/nitro_load.h src/nitro_convert.h src/nitro_os.h src/nitro_num.h src/heif.h src/tiff.h src/jpeg_markers.h
 LIB_AVIF    = $(if $(filter 1,$(DAV1D)),src/nitroavif.c)
 LIB_DEFS    = $(if $(filter 1,$(DAV1D)),$(DAV1D_DEFS))
 HEVC_DEFS  := $(if $(filter 1,$(NITROHEVC)),-DNV_NITROHEVC)
@@ -223,7 +223,7 @@ lib: build/libnitro.a
 	@echo "built build/libnitro.a (AVIF: $(if $(filter 1,$(DAV1D)),dav1d,no), HEIC: $(HEVC_NAME))"
 
 # reference build of nitrojpeg: + old libjpeg-turbo engine and BGRX output (tests, benchmarks)
-build/nitrojpeg_ref.o: src/nitrojpeg.c src/nitrojpeg.h src/nitro_os.h src/tiff.h | ljt
+build/nitrojpeg_ref.o: src/nitrojpeg.c src/nitrojpeg.h src/nitro_os.h src/tiff.h src/jpeg_markers.h | ljt
 	@mkdir -p build
 	$(CC) $(REF_CFLAGS) -c $< -o $@
 
@@ -613,7 +613,7 @@ bench/verify: bench/verify.c build/nitrojpeg_ref.o | ljt
 
 # robustness test on damaged files (production decoder + TurboJPEG fallback, like
 # the viewer), with AddressSanitizer + UBSan
-bench/robust: bench/robust.c src/nitrojpeg.c src/nitrojpeg.h src/nitro_os.h src/tiff.h | ljt
+bench/robust: bench/robust.c src/nitrojpeg.c src/nitrojpeg.h src/nitro_os.h src/tiff.h src/jpeg_markers.h | ljt
 	$(CC) $(ASAN) -I$(LJT)/include bench/robust.c src/nitrojpeg.c $(REF_LIBS) $(THREADLIBS) -o $@
 
 bench/pngbench: bench/pngbench.m build/libnitro.a | deps

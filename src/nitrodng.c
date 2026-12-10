@@ -4,6 +4,7 @@
 #include "nitrodng.h"
 #include "nitro_os.h"   // parallel loop (a thread pool)
 #include "tiff.h"       // the TIFF directory (shared with nitrotiff, nitrojpeg ...)
+#include "jpeg_markers.h"   // the marker segments (shared with nitrojpeg, nitrodicom ...)
 
 #include <math.h>
 #include <stdatomic.h>
@@ -818,49 +819,41 @@ static int scan_parallel(const uint8_t *d, size_t n, const Huff *hf, uint16_t *o
 }
 
 int ndng_ljpeg_info(const uint8_t *d, size_t n, int *w, int *h, int *nc, int *prec) {
-    if (n < 4 || d[0] != 0xFF || d[1] != 0xD8) return -1;
-    for (size_t p = 2; p + 4 <= n;) {
-        if (d[p] != 0xFF) return -1;
-        int m = d[p + 1];
-        if (m == 0xFF) {
-            p++;
-            continue;
-        }
-        size_t l = (size_t)d[p + 2] << 8 | d[p + 3];
-        if (l < 2 || p + 2 + l > n || m == 0xDA || m == 0xD9) return -1;
+    JpegWalk jw;
+    if (!jw_start(&jw, d, n)) return -1;
+    for (;;) {
+        const uint8_t *s;
+        size_t sl;
+        unsigned m = jw_next(&jw, &s, &sl, NULL);
+        if (!m || m == 0xDA) return -1;   // (no frame header before the scan)
+        size_t l = sl + 2;
         if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) {   // a frame header: SOF3 is the lossless one
             if (m != 0xC3 || l < 8) return -1;
-            const uint8_t *s = d + p + 4;
             *prec = s[0];
             *h = s[1] << 8 | s[2];
             *w = s[3] << 8 | s[4];
             *nc = s[5];
             return *nc >= 1 && *nc <= 4 && *prec >= 2 && *prec <= 16 && *w > 0 && *h > 0 ? 0 : -1;
         }
-        p += 2 + l;
     }
-    return -1;
 }
 
 // ndng_ljpeg_decode; *parts: the pieces its scan was decoded in (in parallel), else 1
 static int ljpeg_decode(const uint8_t *d, size_t n, uint16_t *out, int tw, int th, size_t ostride, int par, size_t *parts) {
     *parts = 1;
-    if (n < 4 || d[0] != 0xFF || d[1] != 0xD8) return -1;
+    JpegWalk jw;
+    if (!jw_start(&jw, d, n)) return -1;
     Huff *huff = malloc(4 * sizeof(Huff));
     if (!huff) return -1;
     int have[4] = {0}, w = 0, h = 0, nc = 0, prec = 0, comp_id[4] = {0}, tbl[4] = {0}, pred = 1, pt = 0, ri = 0;
-    size_t p = 2;
     int rc = -1;
-    while (p + 4 <= n) {
-        if (d[p] != 0xFF) goto out;
-        int m = d[p + 1];
-        if (m == 0xFF) {
-            p++;
-            continue;
-        }
-        size_t l = (size_t)d[p + 2] << 8 | d[p + 3];
-        if (l < 2 || p + 2 + l > n) goto out;
-        const uint8_t *s = d + p + 4;
+    for (;;) {
+        const uint8_t *s;
+        size_t sl;
+        int m = (int)jw_next(&jw, &s, &sl, NULL);   // (jpeg_markers.h: garbage and fill bytes skipped)
+        if (!m) goto out;
+        size_t l = sl + 2;
+        const uint8_t *scan = d + jw.pos;           // (after an SOS: its entropy-coded data)
         if (m == 0xC3) {   // SOF3
             if (l < 8) goto out;
             prec = s[0];
@@ -906,8 +899,8 @@ static int ljpeg_decode(const uint8_t *d, size_t n, uint16_t *out, int tw, int t
             int initial = par & NDNG_LJPEG_SIGNED ? 0 : 1 << (prec - pt - 1);
             int one_table = 1;
             for (int c = 1; c < nc; c++) one_table &= tbl[c] == tbl[0];
-            if ((par & NDNG_LJPEG_PARALLEL) && !ri && one_table && ostride == (size_t)tw && n - (p + 2 + l) >= (1 << 20) &&
-                !scan_parallel(d + p + 2 + l, n - (p + 2 + l), &huff[tbl[0]], out, w, h, nc, pred, initial, pt, parts)) {
+            if ((par & NDNG_LJPEG_PARALLEL) && !ri && one_table && ostride == (size_t)tw && n - jw.pos >= (1 << 20) &&
+                !scan_parallel(scan, n - jw.pos, &huff[tbl[0]], out, w, h, nc, pred, initial, pt, parts)) {
                 rc = 0;
                 goto out;
             }
@@ -918,7 +911,7 @@ static int ljpeg_decode(const uint8_t *d, size_t n, uint16_t *out, int tw, int t
                 free(cur);
                 goto out;
             }
-            BitIn b = {d + p + 2 + l, d + n, 0, 0};
+            BitIn b = {scan, d + n, 0, 0};
             int mcus = 0, first_row = 1;
             size_t ox = 0, oy = 0;   // output position
             for (int y = 0; y < h; y++) {
@@ -979,7 +972,6 @@ static int ljpeg_decode(const uint8_t *d, size_t n, uint16_t *out, int tw, int t
         } else if (m == 0xD9) {
             break;
         }
-        p += 2 + l;
     }
 out:
     free(huff);

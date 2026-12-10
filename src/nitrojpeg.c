@@ -10,6 +10,7 @@
 // in part on the work of the Independent JPEG Group.
 #include "nitrojpeg.h"
 #include "tiff.h"   // the TIFF directory: camera raw files, EXIF (shared with nitrotiff, nitrodng ...)
+#include "jpeg_markers.h"   // the marker segments (shared with nitrodng, nitrodicom, the macOS viewer)
 
 #include "nitro_os.h"   // parallel loop, clock, CPU count
 #include <pthread.h>
@@ -283,18 +284,15 @@ static int parse(const uint8_t *d, size_t len, Jpeg *j, int tables) {
     uint8_t sof[64]; size_t sof_len = 0;
     uint8_t comp_id[NJ_MAXC] = {0};
     int have_sof = 0, baseline = 0, progressive = 0, adobe = -1, jfif = 0;
-    size_t pos = 2;
+    JpegWalk w;
+    jw_start(&w, d, len);
     for (;;) {
-        while (pos < len && d[pos] != 0xFF) pos++;    // tolerate garbage
-        while (pos < len && d[pos] == 0xFF) pos++;
-        if (pos + 2 >= len) return -1;
-        unsigned m = d[pos++];
-        if (m == 0xD8 || m == 0x01 || (m >= 0xD0 && m <= 0xD7)) continue;
-        if (m == 0xD9) return -1;
-        unsigned L = be16(d + pos);
-        if (L < 2 || pos + L > len) return -1;
-        const uint8_t *seg = d + pos + 2;
-        size_t sl = L - 2;
+        const uint8_t *seg;
+        size_t sl, at;
+        unsigned m = jw_next(&w, &seg, &sl, &at);   // (jpeg_markers.h: garbage and fill bytes skipped)
+        if (!m) return -1;                          // (no SOS before EOI / the end)
+        unsigned L = (unsigned)sl + 2;              // the segment's length field, at pos
+        size_t pos = at + 2;
         switch (m) {
         case 0xC0: case 0xC1: case 0xC2: case 0xC3: case 0xC5: case 0xC6: case 0xC7:
         case 0xC9: case 0xCA: case 0xCB: case 0xCD: case 0xCE: case 0xCF:
@@ -436,7 +434,6 @@ static int parse(const uint8_t *d, size_t len, Jpeg *j, int tables) {
         default:
             break;
         }
-        pos += L;
     }
 }
 
