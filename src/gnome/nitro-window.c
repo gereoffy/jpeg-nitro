@@ -249,6 +249,7 @@ static void expand_directory(NitroWindow *self) {
     }
 
     nitro_loader_set_files(self->loader, list, self->index, found);   // the decoded image stays
+    self->turned = self->turned == current ? g_ptr_array_index(list, found) : NULL;   // (and its turn: the same file in the new list)
     g_ptr_array_unref(self->files);
     self->files = list;
     self->index = found;
@@ -550,6 +551,8 @@ static void set_files(NitroWindow *self, GPtrArray *files, gboolean lazy_directo
     }
 
     cancel_slideshow(self);
+    g_ptr_array_set_size(self->deleted, 0);   // (undo: positions in the old list; the files stay in .delete)
+    self->turned = NULL;                      // (a file of the old list)
     nitro_loader_set_files(self->loader, files, -1, 0);
     if (self->files) g_ptr_array_unref(self->files);
     self->files = files;
