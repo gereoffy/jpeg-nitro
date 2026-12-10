@@ -275,61 +275,68 @@ static inline int heif_open(Heif *h, const uint8_t *d, size_t len, const char *c
     return item(h, *primary) ? 0 : -1;
 }
 
-// the dimg references of item `from` (a grid's tiles); returns their count, -1 if damaged
-static inline int dimg_refs(const uint8_t *d, const Box *iref, uint32_t from, uint32_t *ids, int max) {
+// The iref box's references one after the other: *type, *from, and the k ids it points to (read them with
+// ref_id(d, r, i)). A reference whose ids run past its box is damaged: it is skipped (as if it were not there).
+// pos: 0 at the start. 0 at the end.
+typedef struct { uint32_t type, from, k; size_t p; int idsz; } Ref;
+static inline int iref_next(const uint8_t *d, const Box *iref, size_t *pos, Ref *r) {
     if (!iref->end) return 0;
-    int v = d[iref->start], idsz = v == 0 ? 2 : 4, n = 0;
-    size_t ro = iref->start + 4;
+    r->idsz = d[iref->start] == 0 ? 2 : 4;
+    if (!*pos) *pos = iref->start + 4;
     Box b;
-    while (next_box(d, &ro, iref->end, &b)) {
-        if (b.end - b.start < (size_t)idsz + 2) continue;
-        uint32_t f = idsz == 2 ? be16(d + b.start) : be32(d + b.start), k = be16(d + b.start + idsz);
-        size_t p = b.start + idsz + 2;
-        if (p + (size_t)k * idsz > b.end) return -1;
-        if (b.type != FOURCC("dimg") || f != from) continue;
-        if (k > (uint32_t)max) return -1;
-        for (uint32_t i = 0; i < k; i++) ids[i] = idsz == 2 ? be16(d + p + 2 * i) : be32(d + p + 4 * i);
-        n = (int)k;
+    while (next_box(d, pos, iref->end, &b)) {
+        if (b.end - b.start < (size_t)r->idsz + 2) continue;
+        r->type = b.type;
+        r->from = r->idsz == 2 ? be16(d + b.start) : be32(d + b.start);
+        r->k = be16(d + b.start + r->idsz);
+        r->p = b.start + r->idsz + 2;
+        if (r->p + (size_t)r->k * r->idsz <= b.end) return 1;
+    }
+    return 0;
+}
+static inline uint32_t ref_id(const uint8_t *d, const Ref *r, uint32_t i) {
+    return r->idsz == 2 ? be16(d + r->p + 2 * i) : be32(d + r->p + 4 * i);
+}
+
+// the dimg references of item `from` (a grid's tiles); returns their count, -1 if more than max
+static inline int dimg_refs(const uint8_t *d, const Box *iref, uint32_t from, uint32_t *ids, int max) {
+    size_t pos = 0;
+    Ref r;
+    int n = 0;
+    while (iref_next(d, iref, &pos, &r)) {
+        if (r.type != FOURCC("dimg") || r.from != from) continue;
+        if (r.k > (uint32_t)max) return -1;
+        for (uint32_t i = 0; i < r.k; i++) ids[i] = ref_id(d, &r, i);
+        n = (int)r.k;
     }
     return n;
 }
 
 // Is there a reference of this type from item `from` to item `to`?
 static inline int has_ref(const uint8_t *d, const Box *iref, const char *type, uint32_t from, uint32_t to) {
-    if (!iref->end) return 0;
-    int v = d[iref->start], idsz = v == 0 ? 2 : 4;
-    size_t ro = iref->start + 4;
-    Box b;
-    while (next_box(d, &ro, iref->end, &b)) {
-        if (b.type != FOURCC(type) || b.end - b.start < (size_t)idsz + 2) continue;
-        uint32_t f = idsz == 2 ? be16(d + b.start) : be32(d + b.start), k = be16(d + b.start + idsz);
-        size_t p = b.start + idsz + 2;
-        if (f != from || p + (size_t)k * idsz > b.end) continue;
-        for (uint32_t i = 0; i < k; i++)
-            if ((idsz == 2 ? be16(d + p + 2 * i) : be32(d + p + 4 * i)) == to) return 1;
-    }
+    size_t pos = 0;
+    Ref r;
+    while (iref_next(d, iref, &pos, &r))
+        if (r.type == FOURCC(type) && r.from == from)
+            for (uint32_t i = 0; i < r.k; i++)
+                if (ref_id(d, &r, i) == to) return 1;
     return 0;
 }
 
 // the alpha plane of the primary image: the item whose auxl reference points to it (0: none)
 static inline uint32_t alpha_item(Heif *h, const Box *iref, uint32_t primary) {
     const uint8_t *d = h->d;
-    if (!iref->end) return 0;
-    int v = d[iref->start], idsz = v == 0 ? 2 : 4;
-    size_t ro = iref->start + 4;
-    Box b;
-    while (next_box(d, &ro, iref->end, &b)) {
-        if (b.type != FOURCC("auxl") || b.end - b.start < (size_t)idsz + 2) continue;
-        uint32_t from = idsz == 2 ? be16(d + b.start) : be32(d + b.start), k = be16(d + b.start + idsz);
-        size_t p = b.start + idsz + 2;
-        if (p + (size_t)k * idsz > b.end) return 0;
-        for (uint32_t i = 0; i < k; i++)
-            if ((idsz == 2 ? be16(d + p + 2 * i) : be32(d + p + 4 * i)) == primary) {
-                Item *ax = item(h, from);
+    size_t pos = 0;
+    Ref r;
+    while (iref_next(d, iref, &pos, &r)) {
+        if (r.type != FOURCC("auxl")) continue;
+        for (uint32_t i = 0; i < r.k; i++)
+            if (ref_id(d, &r, i) == primary) {
+                Item *ax = item(h, r.from);
                 const Box *c = ax ? prop(h, ax, "auxC") : NULL;
                 if (c && c->end - c->start > 4 && (contains(d + c->start + 4, c->end - c->start - 4, "alpha") ||
                                                    contains(d + c->start + 4, c->end - c->start - 4, "auxid:1")))
-                    return from;
+                    return r.from;
             }
     }
     return 0;
