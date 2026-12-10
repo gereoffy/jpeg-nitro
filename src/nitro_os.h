@@ -237,6 +237,36 @@ static inline int nitro_ncpu_fast(void) {
     return n;
 }
 
+// The CPU's cores, not counting their second hyper-threads: the threads that compute side by side at full speed
+// (nitro_ncpu() where that is not known).
+static inline int nitro_ncpu_cores(void) {
+    static int known;
+    int n = __atomic_load_n(&known, __ATOMIC_RELAXED);
+    if (n > 0) return n;
+#if defined(__APPLE__)
+    size_t len = sizeof n;
+    if (sysctlbyname("hw.physicalcpu", &n, &len, NULL, 0)) n = 0;
+#elif defined(_WIN32)
+    DWORD len = 0;
+    GetLogicalProcessorInformation(NULL, &len);
+    SYSTEM_LOGICAL_PROCESSOR_INFORMATION *p = len ? malloc(len) : NULL;
+    if (p && GetLogicalProcessorInformation(p, &len))
+        for (DWORD i = 0; i < len / sizeof *p; i++) n += p[i].Relationship == RelationProcessorCore;
+    free(p);
+#else   // Linux: with SMT on, two threads a core (as on every x86 that has it)
+    FILE *f = fopen("/sys/devices/system/cpu/smt/active", "r");
+    int smt = 0;
+    if (f) {
+        if (fscanf(f, "%d", &smt) != 1) smt = 0;
+        fclose(f);
+    }
+    n = smt == 1 ? nitro_ncpu() / 2 : nitro_ncpu();
+#endif
+    if (n <= 0 || n > nitro_ncpu()) n = nitro_ncpu();
+    __atomic_store_n(&known, n, __ATOMIC_RELAXED);
+    return n;
+}
+
 // on: the calling thread to the performance cores (those of them it may run on); 0 when it was not
 // moved. off: back to the CPUs it had. Only Linux: macOS has no CPU affinity (its scheduler places the
 // threads), on Windows it is not done (not measured: no CPU with efficiency cores to try it on).

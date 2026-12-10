@@ -17,6 +17,13 @@ static inline uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (u
 
 #define IN_PAD 64   // zero bytes after the compressed data (branch-free bit reader)
 #define OUT_PAD 64  // slack after output buffers (8-byte-at-a-time match copies)
+// The pieces a picture is cut into for the threads are not smaller than these, however many CPUs there are: below
+// them a thread costs more than it saves. Measured over photos, screenshots and palette pictures of 16 to 6000
+// pixels on an i9-13900K, under macOS (16 threads) and Linux (4): a 64 x 42 photo took 40 microseconds to unfilter
+// with 12 workers, 6 on the calling thread. (samples_png-test/threads, not in git)
+#define INFLATE_BYTES (160 << 10)    // compressed data in a chunk of the parallel inflate (from 480 KB: 3 chunks)
+#define UNFILTER_BYTES (192 << 10)   // filtered rows (not None) a worker of the filter reversal has
+#define BGRX_BYTES (8 << 10)         // decoded rows in a band of the BGRX conversion (at most 4 bands a CPU)
 
 // ---------------------------------------------------------------------------
 // PNG container
@@ -545,16 +552,21 @@ static void unfilter_seg(uint8_t *row, const uint8_t *prev, size_t a, size_t b, 
 static int unfilter_parallel(uint8_t *out, const np_info *fi, int nthreads) {
     const int H = fi->height, bpp = fi->bpp;
     const size_t stride = fi->stride, rs = stride + 1;
-    for (int y = 0; y < H; y++)
+    size_t work = 0;   // (rows of filter None: nothing to do)
+    for (int y = 0; y < H; y++) {
         if (out[(size_t)y * rs] > 4) return -1;
+        if (out[(size_t)y * rs]) work += stride;
+    }
+    // not all hyper-threads: waiting ones would slow down their working siblings (8 cores, 16 threads: 12 best; 4
+    // without hyper-threads: 4); with efficiency cores only the performance cores: a row on a slow one holds up
+    // all after it. And no more than the rows' size is worth (UNFILTER_BYTES), else on the calling thread.
+    int fast = nitro_ncpu_fast(), cores = nitro_ncpu_cores();
+    int W = nthreads > 0 ? nthreads : fast > 0 ? fast : MIN(nitro_ncpu(), cores + cores / 2);
+    if ((size_t)W > work / UNFILTER_BYTES) W = (int)(work / UNFILTER_BYTES);
+    if (W < 2) return unfilter_seq(out, fi);
     uint32_t *progress = calloc((size_t)H, sizeof *progress);
     if (!progress) return -1;
     volatile long next = 0, *const pnext = &next;
-    // not all hyper-threads: waiting ones would slow down their working siblings (measured: 12 of 16 best);
-    // with efficiency cores only the performance cores: a row on a slow one holds up all after it
-    int fast = nitro_ncpu_fast();
-    int W = nthreads > 0 ? nthreads : fast > 0 ? fast : (nitro_ncpu() * 3 + 3) / 4;
-    if (getenv("NP_UW")) W = atoi(getenv("NP_UW"));
     const size_t seg = (SEG / bpp) * bpp;
     nitro_parallel((size_t)W, ^(size_t w) {
         for (;;) {
@@ -844,7 +856,11 @@ static int inflate_parallel(const uint8_t *d, size_t dl, const uint8_t *ztrail_b
                             size_t outlen, int nthreads, np_stats *st) {
     int N = g_chunks > 0 ? g_chunks : (nthreads > 0 ? nthreads : nitro_ncpu());
     uint64_t bits = (uint64_t)dl * 8;
-    if ((uint64_t)N * 8 * 65536 > bits) N = (int)(bits / (8 * 65536)) + 1;   // >= 64 KB per chunk
+    if ((size_t)N > dl / INFLATE_BYTES) N = (int)(dl / INFLATE_BYTES);
+    if (N < 3) {   // (too small to cut: on the calling thread; two chunks were as often slower as faster)
+        st->chunks = 1;
+        return inflate_seq(ztrail_base, zlen, out, outlen);
+    }
     PChunk *ch = calloc(N, sizeof *ch);
     size_t *tcap = calloc(N, sizeof *tcap);
     int *chain = NULL, nc = 0, cur = 0, rc = -1;
@@ -1074,9 +1090,12 @@ int np_to_bgrx(const uint8_t *data, size_t len, const np_info *fi, const uint8_t
     }
     const uint8_t(*P)[4] = (const uint8_t(*)[4])pal;
     const int *K = rgbkey;
-    const int band = 16, H = fi->height;
+    const int H = fi->height;
     const size_t rs = fi->stride + 1;
-    size_t nb = (size_t)(H + band - 1) / band;
+    size_t nb = fi->raw_size / BGRX_BYTES, most = 4 * (size_t)(nthreads > 0 ? nthreads : nitro_ncpu());
+    nb = MAX(1, MIN(MIN(nb, most), (size_t)H));
+    const int band = (int)((H + nb - 1) / nb);
+    nb = (size_t)(H + band - 1) / band;
     nitro_body body = ^(size_t b) {
         for (int y = (int)b * band; y < H && y < (int)b * band + band; y++)
             row_bgrx(fi, raw + (size_t)y * rs + 1, P, key, K, bgrx + pitch * y);

@@ -11,6 +11,7 @@
 //     placeholders, resolved once the previous chunk is known. The result is
 //     verified with the stream's Adler-32.
 //   * filters: rows are reversed as a "wavefront": row r trails row r-1.
+// The pieces have a smallest size (nitropng.c): a small picture, or a step of it, stays on the calling thread.
 //
 // Output: the unfiltered rows exactly as in the file, each still preceded by
 // its filter-type byte: row y starts at out + y * (stride + 1) + 1. For 8-bit
@@ -62,7 +63,7 @@ int np_to_bgrx(const uint8_t *data, size_t len, const np_info *info, const uint8
 // nthreads == 1), verifying its Adler-32. Returns 0 on success.
 int np_zlib_decompress(const uint8_t *z, size_t zlen, uint8_t *out, size_t outlen, int nthreads);
 
-// Testing / tuning: number of parallel inflate chunks (0 = one per thread, at least 64 KB of input each).
+// Testing / tuning: number of parallel inflate chunks (0 = one per thread), at most one for each 160 KB of input.
 void np_set_chunks(int n);
 
 // The parallel inflate keeps its work buffers for the next image; this frees them.
