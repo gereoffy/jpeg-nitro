@@ -1167,10 +1167,9 @@ static NSArray<NSString *> *dropped_paths(id<NSDraggingInfo> info);
 - (void)imageDecoded:(NSInteger)i {
     Decoded *d = [_loader get:i];
     if (!d) {
-        if (i == _index) {   // show the error, clear the old image; slideshow moves on
+        if (i == _index) {   // show the error, clear the old image (drawing that moves the slideshow on)
             [self updateTitle];
             self.needsDisplay = YES;
-            if (_shownIndex != _index) { _shownIndex = _index; _shownTime = now_ms(); [self scheduleSlide]; }
         }
         return;
     }
@@ -1657,12 +1656,14 @@ static int detail_cancelled(void *flag) { return atomic_load((_Atomic int *)flag
     rpd.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
     rpd.colorAttachments[0].loadAction = MTLLoadActionClear;
     id<MTLRenderCommandEncoder> re = [cb renderCommandEncoderWithDescriptor:rpd];
+    // The slideshow's time for the image starts here. One that cannot be decoded is shown by the cleared view
+    // (it may have failed long before it became the current one, while it was decoded ahead).
+    if ((tex ? !previous : [_loader failed:_index]) && _shownIndex != _index) {
+        _shownIndex = _index;
+        _shownTime = now_ms();
+        [self scheduleSlide];
+    }
     if (tex) {
-        if (!previous && _shownIndex != _index) {
-            _shownIndex = _index;
-            _shownTime = now_ms();
-            [self scheduleSlide];
-        }
         DrawParams p = [self drawParams:d view:view.drawableSize];
         [re setRenderPipelineState:_gpu.draw];
         [re setVertexBytes:&p length:sizeof p atIndex:0];

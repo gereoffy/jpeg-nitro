@@ -1409,10 +1409,9 @@ static void schedule_slide(void) {
 static void image_decoded(int i) {
     Decoded *d = loader_get(i);
     if (!d) {
-        if (i == V.index) {   // show the error, clear the old image; slideshow moves on
+        if (i == V.index) {   // show the error, clear the old image (drawing that moves the slideshow on)
             update_title();
             redraw();
-            if (V.shown_index != V.index) { V.shown_index = V.index; V.shown_time = now_ms(); schedule_slide(); }
         }
         return;
     }
@@ -1635,12 +1634,14 @@ static void render(void) {
     float black[4] = {0, 0, 0, 1};
     ID3D11DeviceContext_OMSetRenderTargets(g_ctx, 1, &V.rtv, NULL);
     ID3D11DeviceContext_ClearRenderTargetView(g_ctx, V.rtv, black);
+    // The slideshow's time for the image starts here. One that cannot be decoded is shown by the cleared view
+    // (it may have failed long before it became the current one, while it was decoded ahead).
+    if ((srv ? !previous : loader_failed(V.index)) && V.shown_index != V.index) {
+        V.shown_index = V.index;
+        V.shown_time = now_ms();
+        schedule_slide();
+    }
     if (srv) {
-        if (!previous && V.shown_index != V.index) {
-            V.shown_index = V.index;
-            V.shown_time = now_ms();
-            schedule_slide();
-        }
         DrawParams p = draw_params(d);
         D3D11_VIEWPORT vp = {0, 0, (float)V.vw, (float)V.vh, 0, 1};
         ID3D11DeviceContext_RSSetViewports(g_ctx, 1, &vp);

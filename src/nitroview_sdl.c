@@ -1655,10 +1655,9 @@ static void schedule_slide(void) {
 static void image_decoded(int i) {
     Decoded *d = loader_get(i);
     if (!d) {
-        if (i == V.index) {   // show the error, clear the old image; slideshow moves on
+        if (i == V.index) {   // show the error, clear the old image (drawing that moves the slideshow on)
             update_title();
             redraw();
-            if (V.shown_index != V.index) { V.shown_index = V.index; V.shown_time = now_ms(); schedule_slide(); }
         }
         return;
     }
@@ -1913,12 +1912,14 @@ static void render(void) {
     glViewport(0, 0, V.vw, V.vh);
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
+    // The slideshow's time for the image starts here. One that cannot be decoded is shown by the cleared view
+    // (it may have failed long before it became the current one, while it was decoded ahead).
+    if ((tex ? !previous : V.nfiles && loader_failed(V.index)) && V.shown_index != V.index) {
+        V.shown_index = V.index;
+        V.shown_time = now_ms();
+        schedule_slide();
+    }
     if (tex) {
-        if (!previous && V.shown_index != V.index) {
-            V.shown_index = V.index;
-            V.shown_time = now_ms();
-            schedule_slide();
-        }
         double scale = current_scale(d);
         DrawParams p = draw_params(d, scale);
         draw_quad(tex, &p, p.nearest ? g_samp_pt : image_sampler(scale));
