@@ -278,8 +278,68 @@ static int read_dynamic(BR *r, Tables *t) {
 
 // Decodes one block's symbols (tables ready) into out8 at *pos.
 // Returns 0 at end of block, -1 on error.
+#define LOOKUP(r, tb, e)                                                                                     \
+    do {                                                                                                      \
+        e = (tb)[br_peek(r, LBITS)];                                                                          \
+        if (E_KIND(e) == K_SUB) e = (tb)[E_VAL(e) + (((r)->buf >> LBITS) & ((1 << (15 - LBITS)) - 1))];       \
+    } while (0)
+
 static int decode_symbols8(BR *r, const Tables *t, uint8_t *out, size_t *ppos, size_t cap) {
     size_t pos = *ppos;
+    // Fast loop, far from both ends: no symbol needs a bounds check (a match writes at most 258 + 7 bytes; a
+    // refill reads 8 bytes, a loop at most 7 bytes of input). Up to three literals for one refill: 56 bits hold
+    // three codes of at most 15 bits and leave enough to look up a fourth.
+    while (pos + 258 + 8 <= cap && r->p + 32 <= r->end) {
+        br_refill(r);
+        uint32_t e;
+        LOOKUP(r, t->lt, e);
+        if (E_KIND(e) == K_LIT) {
+            br_skip(r, E_LEN(e));
+            out[pos++] = (uint8_t)E_VAL(e);
+            LOOKUP(r, t->lt, e);
+            if (E_KIND(e) == K_LIT) {
+                br_skip(r, E_LEN(e));
+                out[pos++] = (uint8_t)E_VAL(e);
+                LOOKUP(r, t->lt, e);
+                if (E_KIND(e) == K_LIT) {
+                    br_skip(r, E_LEN(e));
+                    out[pos++] = (uint8_t)E_VAL(e);
+                    continue;
+                }
+            }
+            br_refill(r);   // (the low bits stay: e still matches them)
+        }
+        br_skip(r, E_LEN(e));
+        unsigned kind = E_KIND(e);
+        if (kind != K_LEN) {
+            if (kind == K_EOB) {
+                *ppos = pos;
+                return br_over(r) ? -1 : 0;
+            }
+            return -1;
+        }
+        unsigned len = E_VAL(e) + br_peek(r, E_EXTRA(e));
+        br_skip(r, E_EXTRA(e));
+        uint32_t de = t->dt[br_peek(r, DBITS)];
+        if (E_KIND(de) == K_SUB) de = t->dt[E_VAL(de) + ((r->buf >> DBITS) & ((1 << (15 - DBITS)) - 1))];
+        if (E_KIND(de) != K_LEN) return -1;
+        br_skip(r, E_LEN(de));
+        br_refill(r);
+        size_t dist = E_VAL(de) + br_peek(r, E_EXTRA(de));
+        br_skip(r, E_EXTRA(de));
+        if (dist > pos) return -1;
+        uint8_t *dst = out + pos;
+        const uint8_t *src = dst - dist;
+        if (dist >= 8) {
+            for (unsigned k = 0; k < len; k += 8) { uint64_t v; memcpy(&v, src + k, 8); memcpy(dst + k, &v, 8); }
+        } else if (dist == 1) {
+            memset(dst, src[0], len);
+        } else {
+            for (unsigned k = 0; k < len; k++) dst[k] = src[k];
+        }
+        pos += len;
+    }
+    // the rest, checked symbol by symbol
     for (;;) {
         br_refill(r);
         uint32_t e = t->lt[br_peek(r, LBITS)];
@@ -626,6 +686,61 @@ static int decode_symbols16(BR *r, const Tables *t, uint16_t **pout, size_t *ppo
             out = *pout;
             cap = *pcap;
         }
+        // fast loop, as decode_symbols8's (the 8-byte copies may write 3 symbols past a match: OUT_PAD holds them)
+        while (pos + 258 <= cap && r->p + 32 <= r->end) {
+            br_refill(r);
+            uint32_t e;
+            LOOKUP(r, t->lt, e);
+            if (E_KIND(e) == K_LIT) {
+                br_skip(r, E_LEN(e));
+                out[pos++] = (uint16_t)E_VAL(e);
+                LOOKUP(r, t->lt, e);
+                if (E_KIND(e) == K_LIT) {
+                    br_skip(r, E_LEN(e));
+                    out[pos++] = (uint16_t)E_VAL(e);
+                    LOOKUP(r, t->lt, e);
+                    if (E_KIND(e) == K_LIT) {
+                        br_skip(r, E_LEN(e));
+                        out[pos++] = (uint16_t)E_VAL(e);
+                        continue;
+                    }
+                }
+                br_refill(r);
+            }
+            br_skip(r, E_LEN(e));
+            unsigned kind = E_KIND(e);
+            if (kind != K_LEN) {
+                if (kind == K_EOB) goto eob;
+                return -1;
+            }
+            unsigned len = E_VAL(e) + br_peek(r, E_EXTRA(e));
+            br_skip(r, E_EXTRA(e));
+            uint32_t de = t->dt[br_peek(r, DBITS)];
+            if (E_KIND(de) == K_SUB) de = t->dt[E_VAL(de) + ((r->buf >> DBITS) & ((1 << (15 - DBITS)) - 1))];
+            if (E_KIND(de) != K_LEN) return -1;
+            br_skip(r, E_LEN(de));
+            br_refill(r);
+            int64_t dist = (int64_t)(E_VAL(de) + br_peek(r, E_EXTRA(de)));
+            br_skip(r, E_EXTRA(de));
+            int64_t s0 = (int64_t)pos - dist;
+            uint16_t *dst = out + pos;
+            if (s0 >= 0) {
+                const uint16_t *src = out + s0;
+                if (dist >= 4) {
+                    for (unsigned k = 0; k < len; k += 4) { uint64_t v; memcpy(&v, src + k, 8); memcpy(dst + k, &v, 8); }
+                } else {
+                    for (unsigned k = 0; k < len; k++) dst[k] = src[k];
+                }
+            } else {
+                if (s0 < -32768) return -1;
+                for (unsigned k = 0; k < len; k++) {
+                    int64_t sk = s0 + (int64_t)k;
+                    dst[k] = sk < 0 ? (uint16_t)(PH_BASE + sk) : out[sk];
+                }
+            }
+            pos += len;
+        }
+        if (pos + 258 > cap) continue;   // (grow first)
         br_refill(r);
         uint32_t e = t->lt[br_peek(r, LBITS)];
         if (E_KIND(e) == K_SUB) e = t->lt[E_VAL(e) + ((r->buf >> LBITS) & ((1 << (15 - LBITS)) - 1))];
@@ -668,6 +783,7 @@ static int decode_symbols16(BR *r, const Tables *t, uint16_t **pout, size_t *ppo
         pos += len;
         if (br_over(r)) return -1;
     }
+eob:
     *ppos = pos;
     return br_over(r) ? -1 : 0;
 }
