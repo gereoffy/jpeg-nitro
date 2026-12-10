@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 A'rpi - part of jpeg-nitro (https://github.com/gereoffy/jpeg-nitro)
 //
-// nitro_view.h: the zoom / fit / pan arithmetic the four viewers share (header-only). Sizes
-// are in device pixels: the image's as displayed (after its EXIF orientation), the view's. The
-// viewers keep their own state (zoomed, scale, the image point at the view centre) and window
-// handling; these are the rules all of them apply to it.
+// nitro_view.h: the zoom / fit / pan arithmetic the four viewers share, and their window title
+// (header-only). Sizes are in device pixels: the image's as displayed (after its EXIF orientation),
+// the view's. The viewers keep their own state (zoomed, scale, the image point at the view centre)
+// and window handling; these are the rules all of them apply to it.
 #pragma once
 #include <math.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdio.h>
 
 // An EXIF orientation (1..8) with the image turned by quarter turns clockwise after it (negative: counter-
 // clockwise): the orientation that shows it so. The viewers' keys R / Shift+R turn the image on screen (a
@@ -96,4 +99,65 @@ static inline double nv_zoom_step(double cur, double fit, double f, int continuo
     if (r >= 1 && fabs(ns - r) < 1e-6 * r) ns = r;
     if (!continuous && fabs(ns - fit) < 0.02 * fit) ns = fit;
     return ns;
+}
+
+// The window title of the current image: "name  50% (fit)  (3/12)  4000x3000  decode 12.3 ms", then what
+// applies of a drawing's page and background, "[frame 2/9]", "[damaged]" and "+0.3 EV"; of an image not
+// decoded "name  (3/12)  loading..." or "name  (3/12)  CANNOT DECODE: why"; the slideshow's state last.
+typedef struct {
+    const char *name;       // the file's name as shown (UTF-8)
+    int index, count;       // its place in the list (from 0), the list's length
+    int decoded;            // the image is decoded: scale ... ev3 below describe it; else ...
+    int failed;             // ... it could not be (0: not yet, "loading...") ...
+    const char *why;        // ... for this reason (NULL or "": none given)
+    double scale;           // the zoom (1: 100%) ...
+    int zoomed;             // ... 0: the image is fitted to the window
+    int width, height;      // its size in pixels
+    double decode_ms;
+    const char *tail;       // a drawing's page and background (nv_vector_title_suffix), or NULL
+    int frames, frame;      // a file of several frames: how many, the one shown (from 0)
+    int damaged;            // cut off or damaged: what could be read is shown
+    int ev3;                // the exposure correction in 1/3 EV (0: none, or an image that has none)
+    double slide_ms;        // the slideshow's interval (0: no slideshow) ...
+    int paused;             // ... and whether it is paused
+} NvTitle;
+
+static inline size_t nv_title_add(char *buf, size_t n, size_t k, const char *fmt, ...) {   // appends at k: the new length
+    if (k + 1 >= n) return k;
+    va_list ap;
+    va_start(ap, fmt);
+    int l = vsnprintf(buf + k, n - k, fmt, ap);
+    va_end(ap);
+    if (l < 0) buf[k] = 0;
+    return l < 0 ? k : (size_t)l < n - k ? k + (size_t)l : n - 1;
+}
+
+// The title into buf (n bytes, UTF-8), returned; one too long is cut, at the end of a character.
+static inline char *nv_title(char *buf, size_t n, const NvTitle *t) {
+    size_t k = 0;
+    if (!n) return buf;
+    buf[0] = 0;
+    if (t->decoded) {
+        k = nv_title_add(buf, n, k, "%s  %.0f%%%s  (%d/%d)  %dx%d  decode %.1f ms", t->name, 100 * t->scale, t->zoomed ? "" : " (fit)",
+                         t->index + 1, t->count, t->width, t->height, t->decode_ms);
+        if (t->tail) k = nv_title_add(buf, n, k, "%s", t->tail);
+        if (t->frames > 1) k = nv_title_add(buf, n, k, "  [frame %d/%d]", t->frame + 1, t->frames);
+        if (t->damaged) k = nv_title_add(buf, n, k, "  [damaged]");
+        if (t->ev3) k = nv_title_add(buf, n, k, "  %+.1f EV", t->ev3 / 3.0);
+    } else if (t->failed) {
+        k = nv_title_add(buf, n, k, "%s  (%d/%d)  CANNOT DECODE: %s", t->name, t->index + 1, t->count,
+                         t->why && *t->why ? t->why : "unsupported or damaged");
+    } else {
+        k = nv_title_add(buf, n, k, "%s  (%d/%d)  loading...", t->name, t->index + 1, t->count);
+    }
+    if (t->slide_ms > 0 && t->paused) k = nv_title_add(buf, n, k, "   [slideshow paused: P]");
+    else if (t->slide_ms > 0) k = nv_title_add(buf, n, k, "   [slideshow %g ms]", t->slide_ms);
+    if (k + 1 >= n) {   // (full: the cut may be inside a character)
+        size_t c = k;
+        while (c > 0 && ((unsigned char)buf[c - 1] & 0xC0) == 0x80) c--;   // (its bytes after the first)
+        unsigned char first = c > 0 ? (unsigned char)buf[c - 1] : 0;
+        size_t len = first >= 0xF0 ? 4 : first >= 0xE0 ? 3 : first >= 0xC0 ? 2 : 1;
+        if (len > 1 && k - (c - 1) < len) buf[c - 1] = 0;
+    }
+    return buf;
 }

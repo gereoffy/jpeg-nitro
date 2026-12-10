@@ -36,7 +36,7 @@
 #include "nitrotiff.h"
 #include "nitro_load.h"       // reading and decoding image files (shared by the viewers)
 #include "nitro_prefetch.h"   // the image cache and background decoder (shared too)
-#include "nitro_view.h"       // the zoom / fit / pan arithmetic (shared too)
+#include "nitro_view.h"       // the zoom / fit / pan arithmetic, the window title (shared too)
 #include "nitro_help.h"       // the help text (shared too)
 #ifdef NV_DAV1D
 #include "nitroavif.h"   // AVIF: AV1 through dav1d
@@ -1308,35 +1308,28 @@ static void check_dirs(void) {
 }
 
 static void update_title(void) {
-    char t[1024];
     if (!V.nfiles) {
         SDL_SetWindowTitle(V.win, "nitroview - drop images here, or O to open files, Shift+O a folder");
         return;
     }
-    const char *name = V.mixed_dirs ? V.files[V.index] : base_name(V.files[V.index]);
     Decoded *d = loader_get(V.index);
-    if (d)
-        snprintf(t, sizeof t, "%s  %.0f%%%s  (%d/%d)  %dx%d  decode %.1f ms", name, 100 * current_scale(d),
-                 V.zoomed ? "" : " (fit)", V.index + 1, V.nfiles, d->width, d->height, d->decode_ms);
-    else {
-        char *why = NULL;
-        int failed = nv_loader_failed(L, V.index, &why);
-        snprintf(t, sizeof t, "%s  (%d/%d)  %s%s", name, V.index + 1, V.nfiles,
-                 failed ? "CANNOT DECODE: " : "loading...", failed ? (why && *why ? why : "unsupported or damaged") : "");
-        free(why);
-    }
-    size_t n = strlen(t);
+    char t[1024], tail[64] = "", *why = NULL;
+    NvTitle nt = {.name = V.mixed_dirs ? V.files[V.index] : base_name(V.files[V.index]), .index = V.index, .count = V.nfiles, .tail = tail,
+                  .slide_ms = V.slide_ms, .paused = V.paused};
+    if (d) {
+        nt.decoded = 1, nt.scale = current_scale(d), nt.zoomed = V.zoomed;
+        nt.width = d->width, nt.height = d->height, nt.decode_ms = d->decode_ms;
+        nt.frames = d->frames, nt.frame = d->frame, nt.damaged = d->damaged;
+        nt.ev3 = nv_mode_has_ev(d->mode) ? d->ev3 : 0;
 #ifdef NV_VECTOR
-    if (d) n += strlen(nv_vector_title_suffix(d->vec, d->page, d->background, t + n, sizeof t - n));   // a drawing's page, background
+        nv_vector_title_suffix(d->vec, d->page, d->background, tail, sizeof tail);   // a drawing's page, background
 #endif
-    if (d && d->frames > 1) n += (size_t)snprintf(t + n, sizeof t - n, "  [frame %d/%d]", d->frame + 1, d->frames);
-    if (d && d->damaged) n += (size_t)snprintf(t + n, sizeof t - n, "  [damaged]");
-    if (d && nv_mode_has_ev(d->mode) && d->ev3) n += (size_t)snprintf(t + n, sizeof t - n, "  %+.1f EV", d->ev3 / 3.0);
-    if (V.slide_ms > 0) {
-        if (V.paused) snprintf(t + n, sizeof t - n, "   [slideshow paused: P]");
-        else snprintf(t + n, sizeof t - n, "   [slideshow %g ms]", V.slide_ms);
+    } else {
+        nt.failed = nv_loader_failed(L, V.index, &why);   // (with the decoder's reason, when it gave one)
+        nt.why = why;
     }
-    SDL_SetWindowTitle(V.win, t);
+    SDL_SetWindowTitle(V.win, nv_title(t, sizeof t, &nt));
+    free(why);
 }
 
 // The window follows the image: in fit mode its size (window_content_size); zoomed

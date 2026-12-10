@@ -37,7 +37,7 @@
 #include "nitrotiff.h"
 #include "nitro_load.h"       // reading and decoding image files (shared by the viewers)
 #include "nitro_prefetch.h"   // the image cache and background decoder (shared too)
-#include "nitro_view.h"       // the zoom / fit / pan arithmetic (shared too)
+#include "nitro_view.h"       // the zoom / fit / pan arithmetic, the window title (shared too)
 #include "nitro_help.h"       // the help text (shared too)
 #include <pthread/qos.h>
 #ifdef NV_DAV1D
@@ -1012,25 +1012,21 @@ static NSArray<NSString *> *dropped_paths(id<NSDraggingInfo> info);
 
 - (void)updateTitle {
     Decoded *d = [_loader get:_index];
-    NSString *name = _files[_index].lastPathComponent;
-    char *why = NULL;
-    BOOL failed = !d && [_loader failed:_index why:&why];
-    NSString *t = d ? [NSString stringWithFormat:@"%@  %.0f%%%@  (%ld/%lu)  %dx%d  decode %.1f ms", name,
-                                                 100 * [self currentScale:d view:self.drawableSize],
-                                                 _zoomed ? @"" : @" (fit)", _index + 1, _files.count, d.width,
-                                                 d.height, d.decode_ms]
-                    : [NSString stringWithFormat:@"%@  (%ld/%lu)  %s%s", name, _index + 1, _files.count,
-                                                 failed ? "CANNOT DECODE: " : "loading...", failed ? (why ? why : "unsupported or damaged") : ""];
+    char buf[1024], tail[64] = "", *why = NULL;
+    NvTitle t = {.name = _files[_index].lastPathComponent.UTF8String, .index = (int)_index, .count = (int)_files.count, .tail = tail,
+                 .slide_ms = _slideMs, .paused = _paused};
+    if (d) {
+        t.decoded = 1, t.scale = [self currentScale:d view:self.drawableSize], t.zoomed = _zoomed;
+        t.width = d.width, t.height = d.height, t.decode_ms = d.decode_ms;
+        t.frames = d.frames, t.frame = d.frame, t.damaged = d.damaged;
+        t.ev3 = nv_mode_has_ev(d.mode) ? d.ev3 : 0;
+        nv_vector_title_suffix(d.vector, d.page, d.background, tail, sizeof tail);   // a drawing's page, background
+    } else {
+        t.failed = [_loader failed:_index why:&why];   // (with the decoder's reason, when it gave one)
+        t.why = why;
+    }
+    self.window.title = [NSString stringWithUTF8String:nv_title(buf, sizeof buf, &t)] ?: @"";
     free(why);
-    char tail[64];   // a drawing's page, background
-    t = [t stringByAppendingFormat:@"%s", nv_vector_title_suffix(d.vector, d.page, d.background, tail, sizeof tail)];
-    if (d.frames > 1) t = [t stringByAppendingFormat:@"  [frame %d/%d]", d.frame + 1, d.frames];
-    if (d.damaged) t = [t stringByAppendingString:@"  [damaged]"];
-    if (nv_mode_has_ev(d.mode) && d.ev3) t = [t stringByAppendingFormat:@"  %+.1f EV", d.ev3 / 3.0];
-    if (_slideMs > 0)
-        t = [t stringByAppendingFormat:@"   %@", _paused ? @"[slideshow paused: P]"
-                                                     : [NSString stringWithFormat:@"[slideshow %g ms]", _slideMs]];
-    self.window.title = t;
 }
 
 // Slideshow: the next image comes exactly _slideMs after the current one was

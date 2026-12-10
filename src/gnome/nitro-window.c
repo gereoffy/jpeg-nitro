@@ -4,7 +4,7 @@
 #include "nitro-loader.h"
 #include "nitro-view.h"
 #include "../nitro_load.h"   // the image extensions (shared by the viewers)
-#include "../nitro_view.h"   // nv_orientation_turn
+#include "../nitro_view.h"   // nv_orientation_turn, nv_title
 
 #include <math.h>
 #include <string.h>
@@ -165,61 +165,23 @@ static void update_title(NitroWindow *self) {
     GFile *file = g_ptr_array_index(self->files, self->index);
     char *basename = g_file_get_basename(file);
     char *name = g_filename_display_name(basename ? basename : "NitroView");
-    char *title;
-
-    if (self->image) {
-        double scale = nitro_view_get_scale(self->view);
-        title = g_strdup_printf("%s  %.0f%%%s  (%d/%u)  %dx%d  decode %.1f ms",
-                                name, scale * 100.0,
-                                nitro_view_is_zoomed(self->view) ? "" : " (fit)",
-                                self->index + 1, self->files->len,
-                                self->image->source_width, self->image->source_height,
-                                self->image->decode_ms);
-    } else {
-        char *why = NULL;   // (the decoder's reason, or GTK's)
-        if (!self->loading) nitro_loader_failed(self->loader, self->index, &why);
-        title = g_strdup_printf("%s  (%d/%u)  %s%s", name, self->index + 1, self->files->len,
-                                self->loading ? "loading..." : "CANNOT DECODE: ", self->loading ? "" : why ? why : "unsupported or damaged");
-        g_free(why);
+    const NitroImage *image = self->image;
+    char title[1024], tail[64] = "", *why = NULL;
+    NvTitle t = {.name = name, .index = self->index, .count = (int)self->files->len, .tail = tail,
+                 .slide_ms = self->slideshow_ms, .paused = self->slideshow_paused};
+    if (image) {
+        t.decoded = 1, t.scale = nitro_view_get_scale(self->view), t.zoomed = nitro_view_is_zoomed(self->view);
+        t.width = image->source_width, t.height = image->source_height, t.decode_ms = image->decode_ms;
+        t.frames = image->frames, t.frame = image->frame, t.damaged = image->damaged;
+        t.ev3 = image->dng ? image->ev3 : 0;
+        nv_vector_title_suffix(image->vector, image->page, image->background, tail, sizeof tail);   // a drawing's page, background
+    } else if (!self->loading) {
+        t.failed = 1;
+        nitro_loader_failed(self->loader, self->index, &why);   // (the decoder's reason, or GTK's)
+        t.why = why;
     }
-
-    char tail[64];   // a drawing's page, background
-    if (self->image && *nv_vector_title_suffix(self->image->vector, self->image->page, self->image->background, tail, sizeof tail)) {
-        char *with_tail = g_strdup_printf("%s%s", title, tail);
-        g_free(title);
-        title = with_tail;
-    }
-
-    if (self->image && self->image->frames > 1) {
-        char *with_frame = g_strdup_printf("%s  [frame %d/%d]", title, self->image->frame + 1, self->image->frames);
-        g_free(title);
-        title = with_frame;
-    }
-
-    if (self->image && self->image->damaged) {
-        char *with_damage = g_strdup_printf("%s  [damaged]", title);
-        g_free(title);
-        title = with_damage;
-    }
-
-    if (self->image && self->image->dng && self->image->ev3) {
-        char *with_ev = g_strdup_printf("%s  %+.1f EV", title, self->image->ev3 / 3.0);
-        g_free(title);
-        title = with_ev;
-    }
-
-    if (self->slideshow_ms > 0) {
-        char *suffix = self->slideshow_paused
-            ? g_strdup("[slideshow paused: P]")
-            : g_strdup_printf("[slideshow %d ms]", self->slideshow_ms);
-        char *with_slideshow = g_strdup_printf("%s   %s", title, suffix);
-        g_free(suffix);
-        g_free(title);
-        title = with_slideshow;
-    }
-
-    gtk_window_set_title(GTK_WINDOW(self), title);
-    g_free(title);
+    gtk_window_set_title(GTK_WINDOW(self), nv_title(title, sizeof title, &t));
+    g_free(why);
     g_free(name);
     g_free(basename);
 }

@@ -50,7 +50,7 @@
 #include "nitrotiff.h"
 #include "nitro_load.h"       // reading and decoding image files (shared by the viewers)
 #include "nitro_prefetch.h"   // the image cache and background decoder (shared too)
-#include "nitro_view.h"       // the zoom / fit / pan arithmetic (shared too)
+#include "nitro_view.h"       // the zoom / fit / pan arithmetic, the window title (shared too)
 #include "nitro_help.h"       // the help text (shared too)
 #ifdef NV_DAV1D
 #include "nitroavif.h"   // AVIF: AV1 through dav1d
@@ -1101,48 +1101,30 @@ static void clamp_center(const Decoded *d, double s) {
 }
 
 static void update_title(void) {
-    wchar_t t[1024];
     if (V.nfiles <= 0) {
         SetWindowTextW(V.hwnd, L"nitroview - drop images here, or O to open files, Shift+O a folder");
         return;
     }
-    const wchar_t *name = base_name(V.files[V.index]);
     Decoded *d = loader_get(V.index);
-    if (d)
-        swfmt(t, 1024, L"%ls  %.0f%%%ls  (%d/%d)  %dx%d  decode %.1f ms", name, 100 * current_scale(d),
-                   V.zoomed ? L"" : L" (fit)", V.index + 1, V.nfiles, d->width, d->height, d->decode_ms);
-    else {
-        char *why = NULL;   // (the decoder's reason, when it gave one)
-        int failed = nv_loader_failed(L, V.index, &why);
-        swfmt(t, 1024, L"%ls  (%d/%d)  %hs%hs", name, V.index + 1, V.nfiles, failed ? "CANNOT DECODE: " : "loading...",
-              failed ? (why ? why : "unsupported or damaged") : "");
-        free(why);
-    }
+    char t[1024], tail[64] = "", *why = NULL;
+    wchar_t w[1024];
+    NvTitle nt = {.name = utf8(base_name(V.files[V.index])), .index = V.index, .count = V.nfiles, .tail = tail,
+                  .slide_ms = V.slide_ms, .paused = V.paused};
+    if (d) {
+        nt.decoded = 1, nt.scale = current_scale(d), nt.zoomed = V.zoomed;
+        nt.width = d->width, nt.height = d->height, nt.decode_ms = d->decode_ms;
+        nt.frames = d->frames, nt.frame = d->frame, nt.damaged = d->damaged;
+        nt.ev3 = nv_mode_has_ev(d->mode) ? d->ev3 : 0;
 #ifdef NV_VECTOR
-    if (d) {   // a drawing's page, background
-        char tail[64];
-        size_t n = wcslen(t);
-        swfmt(t + n, 1024 - n, L"%hs", nv_vector_title_suffix(d->vec, d->page, d->background, tail, sizeof tail));
-    }
+        nv_vector_title_suffix(d->vec, d->page, d->background, tail, sizeof tail);   // a drawing's page, background
 #endif
-    if (d && d->frames > 1) {
-        size_t n = wcslen(t);
-        swfmt(t + n, 1024 - n, L"  [frame %d/%d]", d->frame + 1, d->frames);
+    } else {
+        nt.failed = nv_loader_failed(L, V.index, &why);   // (with the decoder's reason, when it gave one)
+        nt.why = why;
     }
-    if (d && d->damaged) {
-        size_t n = wcslen(t);
-        swfmt(t + n, 1024 - n, L"  [damaged]");
-    }
-    if (d && nv_mode_has_ev(d->mode) && d->ev3) {
-        size_t n = wcslen(t);
-        swfmt(t + n, 1024 - n, L"  %+.1f EV", d->ev3 / 3.0);
-    }
-    if (V.slide_ms > 0) {
-        size_t n = wcslen(t);
-        if (V.paused) swfmt(t + n, 1024 - n, L"   [slideshow paused: P]");
-        else swfmt(t + n, 1024 - n, L"   [slideshow %g ms]", V.slide_ms);
-    }
-    SetWindowTextW(V.hwnd, t);
+    if (!MultiByteToWideChar(CP_UTF8, 0, nv_title(t, sizeof t, &nt), -1, w, 1024)) w[0] = 0;
+    free(why);
+    SetWindowTextW(V.hwnd, w);
 }
 
 // The window follows the image: in fit mode its size (window_content_size); zoomed
