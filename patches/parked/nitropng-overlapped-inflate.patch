@@ -1,0 +1,226 @@
+PARKED PATCH - an experiment, not applied, not in the sources.
+For src/nitropng.c (inflate_parallel) and src/nitropng.h, made on 2026-12-10 against ae5b421: the line numbers are of that
+source.
+
+Why it was made
+---------------
+The parallel inflate cuts the compressed stream into chunks; every chunk but the first must find a deflate block
+start first (blocks carry no marker: every bit position is tried, 0.5 - 1 ms a chunk, the blocks of a PNG being
+26 - 46 KB). That search was a phase of its own: chunk 0 waited idle until every chunk had found its start, which
+put the parallel inflate's break-even at about 480 KB of compressed data (INFLATE_BYTES 160 KB from 3 chunks).
+
+What it does
+------------
+No search phase: chunk 0 decodes from the start at once, the others find their first block and decode on from it,
+all side by side. At every block boundary a chunk looks at the next one (pc_meet): it stops where that one started,
+or, if it got there while that one was still searching, at the block boundary it marked then (its output cut back).
+A loop run on one thread (inside another parallel loop) decodes chunk 0 to the end and skips the others.
+A larger chunk 0 (FIRST_EXTRA) was tried too and left out. INFLATE_BYTES 128 KB from 3 chunks (384 KB).
+
+Measured (samples_png-test/threads: measure_e.c, mac_e.csv, linux_e.csv, rules_e.py, whole.c / compare.py)
+-----------------------------------------------------------------------------------------------------------
+i9-13900K, macOS (8 cores, 16 threads) and the Linux VM (4 CPUs). A whole decode (np_decode + np_to_bgrx) against
+ae5b421, three times each, PNGs of 512 - 6000 pixels: Linux 768 - 2048 pixels 5 - 12% faster, the rest the same; macOS
+within its +-10% noise (load 5 - 9), a 1024-pixel photo 7 - 18% faster, a 1536-pixel palette picture 7 - 15% slower.
+The best count picked per picture breaks even from about 250 - 300 KB; one rule for all pictures did best at 384 KB.
+A larger chunk 0 (0.5 - 3 chunks' worth): no difference beyond the noise. Byte for byte the same as the one-thread
+inflate (verify.c: every chunk count, the search held up 0.3 / 3 ms so chunks pass starts not found yet, one thread),
+and the same output as before on all test pictures; pngverify byte-exact against zlib.
+
+Why it is not used
+------------------
+5 - 12% on Linux only, for 65 more lines of synchronisation between the chunks (user, 2026-12-10). What remains is
+the speculative chunks' own cost: the search plus the slower 16-bit decode with placeholders.
+
+To apply: git apply patches/parked/nitropng-overlapped-inflate.patch
+
+diff --git a/src/nitropng.c b/src/nitropng.c
+index 2df6496..cb66f07 100644
+--- a/src/nitropng.c
++++ b/src/nitropng.c
+@@ -21,7 +21,7 @@ static inline uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (u
+ // them a thread costs more than it saves. Measured over photos, screenshots and palette pictures of 16 to 6000
+ // pixels on an i9-13900K, under macOS (16 threads) and Linux (4): a 64 x 42 photo took 40 microseconds to unfilter
+ // with 12 workers, 6 on the calling thread. (samples_png-test/threads, not in git)
+-#define INFLATE_BYTES (160 << 10)    // compressed data in a chunk of the parallel inflate (from 480 KB: 3 chunks)
++#define INFLATE_BYTES (128 << 10)    // compressed data in a chunk of the parallel inflate (from 384 KB: 3 chunks)
+ #define UNFILTER_BYTES (192 << 10)   // filtered rows (not None) a worker of the filter reversal has
+ #define BGRX_BYTES (8 << 10)         // decoded rows in a band of the BGRX conversion (at most 4 bands a CPU)
+ 
+@@ -716,21 +716,63 @@ static inline int maybe_dynamic(const uint8_t *z, uint64_t b) {
+     return kraft == 128 || (n == 1 && kraft == 64);
+ }
+ 
++#define START_PENDING (UINT64_MAX - 1)   // (a chunk still looking for its first block)
++#define MARKS 8
++
+ typedef struct {
+     uint64_t lo, hi;        // nominal bit range to search for the first block
+-    uint64_t start;         // found block start (UINT64_MAX: none)
++    uint64_t start;         // found block start (UINT64_MAX: none; START_PENDING: not yet; atomic)
+     uint16_t *o;            // decoded symbols
+     size_t n, cap;
+     int stop;               // chunk index whose start we reached (-1: ended with BFINAL)
+     int final, err;
++    int done;               // (chunk 0) decoded to the end (atomic)
+     uint64_t endpos;        // bit position after the last decoded block
+     Tables *t;
++    struct {
++        uint64_t pos;
++        size_t n;
++    } mark[MARKS];          // block boundaries passed while the next chunk was still looking for its start: where
++    int nmark;              // it may turn out to be (its first one, but for a false start that chunk took)
+ } PChunk;
+ 
+-// Phase 1: find the first plausible block start in [lo, hi), confirmed by
+-// decoding that block and finding a sane header after it.
++// Every chunk finds its first block and decodes on at once, side by side (none waits for the others to find
++// theirs: chunk 0 decodes from the start meanwhile). At each block boundary (bit pos, n symbols so far) a chunk
++// looks at the next chunk j it may meet: that one started here, or at a boundary passed while it was still
++// looking (marked). Returns 1 if this chunk stops there (its n and endpos cut back to it).
++static int pc_meet(PChunk *ch, int N, int i, int *j, uint64_t pos, size_t n) {
++    PChunk *c = &ch[i];
++    while (*j < N) {
++        uint64_t s = __atomic_load_n(&ch[*j].start, __ATOMIC_ACQUIRE);
++        if (s == UINT64_MAX) {   // (found none)
++            ++*j;
++            continue;
++        }
++        if (s == START_PENDING) {
++            if (pos >= ch[*j].lo && c->nmark < MARKS) {   // (beyond the marks: it is passed, a chunk less)
++                c->mark[c->nmark].pos = pos;
++                c->mark[c->nmark++].n = n;
++            }
++            return 0;
++        }
++        if (s == pos) {
++            c->stop = *j, c->n = n, c->endpos = pos;
++            return 1;
++        }
++        if (s > pos) return 0;
++        for (int k = 0; k < c->nmark; k++)   // passed: at a boundary of ours?
++            if (c->mark[k].pos == s) {
++                c->stop = *j, c->n = c->mark[k].n, c->endpos = s;
++                return 1;
++            }
++        ++*j;   // (not one of ours: a false start, or beyond the marks)
++    }
++    return 0;
++}
++
++// The first plausible block start in [lo, hi), confirmed by decoding that block and finding a sane header after
++// it; published in c->start for the chunk before.
+ static void pc_find(const uint8_t *z, size_t zl, PChunk *c, size_t limit) {
+-    c->start = UINT64_MAX;
+     for (uint64_t b = c->lo; b < c->hi; b++) {
+         if (!maybe_dynamic(z, b)) continue;
+         BR r;
+@@ -742,12 +784,13 @@ static void pc_find(const uint8_t *z, size_t zl, PChunk *c, size_t limit) {
+             br_refill(&r);
+             if (((r.buf >> 1) & 3) == 3) continue;
+         }
+-        c->start = b;
+         c->endpos = br_pos(&r);
+         c->final = final;
++        __atomic_store_n(&c->start, b, __ATOMIC_RELEASE);
+         return;
+     }
+     c->n = 0;
++    __atomic_store_n(&c->start, UINT64_MAX, __ATOMIC_RELEASE);
+ }
+ 
+ // Chunk 0: no window needed, decodes straight into the final 8-bit output.
+@@ -760,28 +803,31 @@ static void pc_decode0(const uint8_t *z, size_t zl, PChunk *ch, int N, uint8_t *
+     int j = 1;
+     for (;;) {
+         uint64_t bp = br_pos(&r);
+-        while (j < N && (ch[j].start == UINT64_MAX || ch[j].start < bp)) j++;
+-        if (j < N && ch[j].start == bp && bp) { c->stop = j; break; }
++        if (bp && pc_meet(ch, N, 0, &j, bp, pos)) return;
+         int final;
+         if (inflate8_one(&r, out, &pos, outlen, c->t, &final)) { c->err = 1; return; }
+         if (final) { c->final = 1; break; }
+     }
+     c->n = pos;
+     c->endpos = br_pos(&r);
++    __atomic_store_n(&c->done, 1, __ATOMIC_RELEASE);
+ }
+ 
+-// Phase 2: keep decoding until a block boundary equals another chunk's start.
+-static void pc_decode(const uint8_t *z, size_t zl, PChunk *ch, int N, int i, size_t limit) {
++// A chunk after the first: finds its first block, then decodes until it meets the next chunk's start.
++static void pc_run(const uint8_t *z, size_t zl, PChunk *ch, int N, int i, size_t limit) {
+     PChunk *c = &ch[i];
+     c->stop = -1;
++    if (__atomic_load_n(&ch[0].done, __ATOMIC_ACQUIRE)) {   // (chunk 0 got to the end first: the loop ran on one thread)
++        __atomic_store_n(&c->start, UINT64_MAX, __ATOMIC_RELEASE);
++        return;
++    }
++    pc_find(z, zl, c, limit);
+     if (c->start == UINT64_MAX) return;
+     BR r;
+     br_init(&r, z, zl, c->endpos);
+     int j = i + 1;
+     while (!c->final) {
+-        uint64_t pos = br_pos(&r);
+-        while (j < N && (ch[j].start == UINT64_MAX || ch[j].start < pos)) j++;
+-        if (j < N && ch[j].start == pos) { c->stop = j; c->endpos = pos; return; }
++        if (pc_meet(ch, N, i, &j, br_pos(&r), c->n)) return;
+         if (decode_block16(&r, c->t, &c->o, &c->n, &c->cap, limit, &c->final)) { c->err = 1; return; }
+     }
+     c->endpos = br_pos(&r);
+@@ -869,8 +915,10 @@ static int inflate_parallel(const uint8_t *d, size_t dl, const uint8_t *ztrail_b
+     size_t limit = outlen + 65536;
+     size_t per = outlen / N * 2 + 65536;   // symbols; grows if a chunk expands more than average
+     for (int i = 0; i < N; i++) {
++        // (all of a size: a larger chunk 0, decoding while the others look for their starts, measured no faster)
+         ch[i].lo = bits * i / N;
+         ch[i].hi = bits * (i + 1) / N;
++        ch[i].start = i ? START_PENDING : 0;
+         ch[i].t = pool_take(sizeof(Tables), &tcap[i]);
+         if (!ch[i].t) goto fail;
+         if (i) {
+@@ -881,16 +929,13 @@ static int inflate_parallel(const uint8_t *d, size_t dl, const uint8_t *ztrail_b
+         }
+     }
+     double tp0 = nitro_now_ms();
+-    // phase 1: block starts (chunk 0 starts at bit 0 by definition)
+-    ch[0].start = 0;
+-    nitro_parallel((size_t)(N - 1), ^(size_t k) { pc_find(d, dl, &ch[k + 1], limit); });
+-    double tp1 = nitro_now_ms();
+-    // phase 2: decode until reaching the next chunk's start (chunk 0: straight into out)
++    // all chunks at once: chunk 0 decodes from the start (straight into out), the others find their first block
++    // and decode from there; each until it meets the next one's start (pc_meet)
+     nitro_parallel((size_t)N, ^(size_t i) {
+         if (i == 0) pc_decode0(d, dl, ch, N, out, outlen);
+-        else if (!ch[i].err) pc_decode(d, dl, ch, N, (int)i, limit);
++        else pc_run(d, dl, ch, N, (int)i, limit);
+     });
+-    double tp2 = nitro_now_ms();
++    double tp1 = nitro_now_ms();
+     // stitch: follow the chain of chunks from the first one
+     chain = malloc(N * sizeof *chain);
+     off = calloc(N, sizeof *off);
+@@ -931,8 +976,7 @@ static int inflate_parallel(const uint8_t *d, size_t dl, const uint8_t *ztrail_b
+                 PChunk *c = &ch[chain[k]];
+                 for (size_t i = 0; i < c->n; i++) ph += c->o[i] >= 256;
+             }
+-            fprintf(stderr, "  find %.1f  decode %.1f  resolve+adler %.1f ms | placeholders %zu\n",
+-                    tp1 - tp0, tp2 - tp1, tp3 - tp2, ph);
++            fprintf(stderr, "  find + decode %.1f  resolve+adler %.1f ms | placeholders %zu\n", tp1 - tp0, tp3 - tp1, ph);
+         }
+         uint32_t a = ad[0];
+         for (int k = 1; k < nc; k++) a = adler32_combine(a, ad[k], ch[chain[k]].n);
+diff --git a/src/nitropng.h b/src/nitropng.h
+index 8f89c2e..c553fec 100644
+--- a/src/nitropng.h
++++ b/src/nitropng.h
+@@ -63,7 +63,7 @@ int np_to_bgrx(const uint8_t *data, size_t len, const np_info *info, const uint8
+ // nthreads == 1), verifying its Adler-32. Returns 0 on success.
+ int np_zlib_decompress(const uint8_t *z, size_t zlen, uint8_t *out, size_t outlen, int nthreads);
+ 
+-// Testing / tuning: number of parallel inflate chunks (0 = one per thread), at most one for each 160 KB of input.
++// Testing / tuning: number of parallel inflate chunks (0 = one per thread), at most one for each 128 KB of input.
+ void np_set_chunks(int n);
+ 
+ // The parallel inflate keeps its work buffers for the next image; this frees them.
