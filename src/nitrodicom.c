@@ -396,9 +396,9 @@ static int fragments(const uint8_t *d, size_t n, const ndcm_info *in, int frame,
                 if (pass) memcpy(o + w, f, l), w += l;
                 else total += l, nf++, one = f;
             }
-            if (by_end) {   // FF D9 (EOI / EOC), maybe before a padding byte
+            if (by_end) {   // FF D9 (EOI / EOC), maybe before padding zeros (as fragments() trims them)
                 size_t e = l;
-                if (e && !f[e - 1]) e--;
+                while (e > 2 && !f[e - 1]) e--;
                 if (e >= 2 && f[e - 2] == 0xFF && f[e - 1] == 0xD9) at++;
             }
             p += 8 + (size_t)l;

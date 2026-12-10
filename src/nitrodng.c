@@ -1227,7 +1227,7 @@ static int pana4_decode(const uint8_t *data, size_t len, const ndng_info *in, ui
 static inline uint64_t pana_le64(const uint8_t *p) {
     uint64_t v;
     memcpy(&v, p, 8);
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
     v = __builtin_bswap64(v);
 #endif
     return v;

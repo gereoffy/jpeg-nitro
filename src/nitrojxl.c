@@ -210,7 +210,7 @@ void njxl_stream_free(njxl_stream *stream) {
 
 static inline int imin(int a, int b) { return a < b ? a : b; }
 static inline int imax(int a, int b) { return a > b ? a : b; }
-static inline int cdiv(int a, int b) { return (a + b - 1) / b; }
+static inline int cdiv(int a, int b) { return (int)(((int64_t)a + b - 1) / b); }
 static inline int floor_log2(uint64_t x) { return 63 - __builtin_clzll(x); }   // x > 0
 static inline int ceil_log2(uint64_t x) { return x <= 1 ? 0 : floor_log2(x - 1) + 1; }
 static inline int32_t unpack_signed(uint32_t v) { return (int32_t)((v >> 1) ^ (0u - (v & 1))); }
@@ -3924,7 +3924,7 @@ static inline __attribute__((always_inline)) int hf_coefficients(Frame *f, Br *b
             if (!e && (bad || sp->bad)) e = ERR_INVALID;
         }
 #undef HF_READ
-    if (fast) { *brp = lbr; sp->state = st; }
+    if (fast) { *brp = lbr; sp->state = st; sp->bad |= bad; }
     return e;
 }
 
@@ -4223,25 +4223,27 @@ static float tf_decode(const Colour *k, float v) {   // to linear (PQ: in units 
 }
 
 static void xy_to_xyz(const float xy[2], double out[3]) { out[0] = xy[0] / xy[1]; out[1] = 1; out[2] = (1 - xy[0] - xy[1]) / xy[1]; }
-static void mat_inv(const double a[3][3], double o[3][3]) {
+static int mat_inv(const double a[3][3], double o[3][3]) {   // -1: singular (o not set)
     double d = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0]) +
                a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+    if (!(fabs(d) >= 1e-12)) return -1;
     for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) {
         int i1 = (j + 1) % 3, i2 = (j + 2) % 3, j1 = (i + 1) % 3, j2 = (i + 2) % 3;
         o[i][j] = (a[i1][j1] * a[i2][j2] - a[i1][j2] * a[i2][j1]) / d;
     }
+    return 0;
 }
 static void mat_mul(const double a[3][3], const double b[3][3], double o[3][3]) {
     double t[3][3];
     for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) t[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j];
     memcpy(o, t, sizeof t);
 }
-// RGB -> XYZ (D50 adapted with Bradford, as ICC profiles)
-static void rgb_to_xyz(const float prim[3][2], const float white[2], double o[3][3]) {
+// RGB -> XYZ (D50 adapted with Bradford, as ICC profiles); -1 for primaries that span no colour space
+static int rgb_to_xyz(const float prim[3][2], const float white[2], double o[3][3]) {
     double p[3][3], pi[3][3], wxyz[3], s[3];
     for (int i = 0; i < 3; i++) { double v[3]; xy_to_xyz(prim[i], v); for (int k = 0; k < 3; k++) p[k][i] = v[k]; }
     xy_to_xyz(white, wxyz);
-    mat_inv(p, pi);
+    if (mat_inv(p, pi)) return -1;
     for (int k = 0; k < 3; k++) s[k] = pi[k][0] * wxyz[0] + pi[k][1] * wxyz[1] + pi[k][2] * wxyz[2];
     for (int k = 0; k < 3; k++) for (int i = 0; i < 3; i++) p[k][i] *= s[i];
     static const double BR[3][3] = {{0.8951, 0.2664, -0.1614}, {-0.7502, 1.7135, 0.0367}, {0.0389, -0.0685, 1.0296}};
@@ -4252,6 +4254,7 @@ static void rgb_to_xyz(const float prim[3][2], const float white[2], double o[3]
     mat_mul(ad, BR, ad);
     mat_mul(bri, ad, ad);
     mat_mul(ad, p, o);
+    return 0;
 }
 
 static void colour_init(const Meta *m, Colour *k) {
@@ -4283,11 +4286,11 @@ static void colour_init(const Meta *m, Colour *k) {
         for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) k->mat[i][j] = i == j;
     } else {
         double src[3][3], dst[3][3], dsti[3][3], mm[3][3];
-        rgb_to_xyz(m->prim, m->white, src);
-        rgb_to_xyz(SRGB_P, SRGB_W, dst);
-        mat_inv(dst, dsti);
-        mat_mul(dsti, src, mm);
-        for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) k->mat[i][j] = (float)mm[i][j];
+        int ok = !rgb_to_xyz(m->prim, m->white, src) && !rgb_to_xyz(SRGB_P, SRGB_W, dst) && !mat_inv(dst, dsti);
+        if (ok) mat_mul(dsti, src, mm);
+        for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) ok = ok && fabs(mm[i][j]) <= 1000;   // (NaN: not)
+        for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++)   // (degenerate primaries, a real gamut's are a few: as sRGB)
+            k->mat[i][j] = ok ? (float)mm[i][j] : i == j;
     }
 }
 
