@@ -268,7 +268,7 @@ static inline int hdr_append(Jpeg *j, const uint8_t *p, size_t n) { (void)j; (vo
 
 // The headers into j; tables 0: the Huffman tables only checked, not built (nj_read_info). The state is cleared but
 // for the tables (8 of 12 KB: built when read, else marked absent).
-static int parse(const uint8_t *d, size_t len, Jpeg *j, int tables) {
+static int parse(const uint8_t *d, size_t len, Jpeg *j, int tables, int default_rgb) {
     memset(j, 0, offsetof(Jpeg, dc));
     memset((char *)j + offsetof(Jpeg, nblocks), 0, sizeof *j - offsetof(Jpeg, nblocks));
     for (int k = 0; k < 4; k++) j->dc[k].present = j->ac[k].present = 0;
@@ -373,10 +373,14 @@ static int parse(const uint8_t *d, size_t len, Jpeg *j, int tables) {
             if (progressive) ok = j->progressive = 1;
             // colour space: only YCbCr (or gray) is "supported" (the viewers' planar path); an RGB one
             // is decoded all the same for a caller that takes its planes as R, G, B (info.rgb)
+            // R G B when the stream says so (Adobe's transform 0, or the ids R G B and no JFIF); when it says nothing
+            // either way (Y Cb Cr: Adobe's 1, JFIF, the ids 1 2 3, chroma subsampled), what the caller's container says
             int rgb = 0;
             if (fi->ncomp == 3) {
-                if (adobe == 0) rgb = 1;
-                if (!jfif && adobe < 0 && comp_id[0] == 'R' && comp_id[1] == 'G' && comp_id[2] == 'B') rgb = 1;
+                int says_rgb = adobe == 0 || (!jfif && adobe < 0 && comp_id[0] == 'R' && comp_id[1] == 'G' && comp_id[2] == 'B');
+                int says_ycc = adobe == 1 || jfif || (comp_id[0] == 1 && comp_id[1] == 2 && comp_id[2] == 3) ||
+                               fi->h[1] != fi->h[0] || fi->v[1] != fi->v[0] || fi->h[2] != fi->h[0] || fi->v[2] != fi->v[0];
+                rgb = says_rgb || (!says_ycc && default_rgb);
             } else if (fi->ncomp == 1 && (fi->h[0] != 1 || fi->v[0] != 1)) {
                 ok = 0;
             }
@@ -512,10 +516,10 @@ int nj_find_embedded(const uint8_t *data, size_t len, size_t *offset, size_t *si
     return 0;
 }
 
-int nj_read_info(const uint8_t *data, size_t len, nj_info *info) {
+int nj_read_info(const uint8_t *data, size_t len, nj_info *info, int default_rgb) {
     Jpeg *j = malloc(sizeof *j);
     if (!j) return -1;
-    int rc = parse(data, len, j, 0);
+    int rc = parse(data, len, j, 0, default_rgb);
     *info = j->info;
     free(j);
     return rc;
@@ -896,7 +900,7 @@ static int nj_decode(const uint8_t *data, size_t len, const Output *o, int nthre
     if (!st) st = &dummy;
     memset(st, 0, sizeof *st);
     Jpeg *j = malloc(sizeof *j);
-    if (!j || parse(data, len, j, 1) || !(j->info.supported || j->info.rgb) || j->progressive || j->hdr_overflow) { free(j); return -1; }
+    if (!j || parse(data, len, j, 1, 0) || !(j->info.supported || j->info.rgb) || j->progressive || j->hdr_overflow) { free(j); return -1; }
     const nj_info *fi = &j->info;
     if (nthreads <= 0) nthreads = 4 * nitro_ncpu();   // many more pieces than cores: dynamic load balance (see README)
     const int R = fi->mcu_rows, mpr = fi->mcus_per_row;
@@ -1860,7 +1864,7 @@ static int nj_decode_prog(const Jpeg *j, const uint8_t *data, size_t len, const 
 
 static int nj_decode_own(const uint8_t *data, size_t len, const Output *o, int nthreads, nj_stats *st) {
     Jpeg *j = malloc(sizeof *j);
-    if (!j || parse(data, len, j, 1) || !(o->bits12 ? j->seq12 : j->info.supported || j->info.rgb)) { free(j); return -1; }
+    if (!j || parse(data, len, j, 1, 0) || !(o->bits12 ? j->seq12 : j->info.supported || j->info.rgb)) { free(j); return -1; }
     if (j->progressive) {
         int r = nj_decode_prog(j, data, len, o, st);
         free(j);

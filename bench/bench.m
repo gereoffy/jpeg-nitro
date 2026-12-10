@@ -171,7 +171,7 @@ static int vt(NSData *d) {
 // ---------- nitrojpeg (parallel single-image decode) ----------
 static int nj_planes_n(NSData *d, int nt) {
     nj_info fi;
-    if (nj_read_info(d.bytes, d.length, &fi) || !fi.supported) return -1;
+    if (nj_read_info(d.bytes, d.length, &fi, 0) || !fi.supported) return -1;
     uint8_t *pl[3] = {0}; size_t pitch[3] = {0}, tot = 0;
     for (int c = 0; c < fi.ncomp; c++) { pitch[c] = (fi.plane_w[c] + 255) & ~255; tot += pitch[c] * fi.plane_h[c]; }
     uint8_t *buf = malloc(tot), *p = buf;
@@ -185,7 +185,7 @@ static int nj_planes(NSData *d)  { return nj_planes_n(d, nj_nt()); }
 static int nj_planes1(NSData *d) { return nj_planes_n(d, 1); }
 static int nj_bgrx(NSData *d) {
     nj_info fi;
-    if (nj_read_info(d.bytes, d.length, &fi) || !fi.supported) return -1;
+    if (nj_read_info(d.bytes, d.length, &fi, 0) || !fi.supported) return -1;
     size_t sz = (size_t)fi.width * fi.height * 4;
     uint8_t *buf = malloc(sz);
     int rc = nj_decode_bgrx(d.bytes, d.length, &fi, buf, fi.width * 4, nj_nt(), NULL);

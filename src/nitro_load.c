@@ -151,7 +151,7 @@ static int embedded_info(FILE *f, const uint8_t *b, size_t n, size_t eoff, nj_in
         memset(jb + jn, 0, PAD);
         jp = jb;
     }
-    int r = jn ? nj_read_info(jp, jn, ji) : -1;
+    int r = jn ? nj_read_info(jp, jn, ji, 0) : -1;
     free(jb);
     return r;
 }
@@ -473,7 +473,7 @@ int nv_decode(uint8_t *data, size_t *len, int raw_orientation, int raw_read, con
         }
     } else if (n >= 3 && data[0] == 0xFF && data[1] == 0xD8) {
         nj_info fi;
-        int ok = !nj_read_info(data, n, &fi);
+        int ok = !nj_read_info(data, n, &fi, 0);
         img->orientation = raw_orientation ? raw_orientation : ok ? fi.orientation : 1;   // (for the fallback too)
         if (!ok || !fi.supported || fi.ncomp == 4) {   // (CMYK / YCCK: the platform's decoder, with its profile)
             img->error = "Unsupported JPEG";
@@ -754,7 +754,7 @@ int nv_image_size_from_file(const char *path, double *w, double *h) {
             *w = tw; *h = th; o = to; ok = 1;
         }
     }
-    if (!ok && n >= 3 && b[0] == 0xFF && b[1] == 0xD8 && !nj_read_info(b, n, &ji)) {
+    if (!ok && n >= 3 && b[0] == 0xFF && b[1] == 0xD8 && !nj_read_info(b, n, &ji, 0)) {
         *w = ji.width; *h = ji.height; o = ji.orientation; ok = 1;
     }
     if (!ok) {   // JPEG 2000

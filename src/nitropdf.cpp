@@ -1026,7 +1026,7 @@ plutovg_surface_t *jpegSurface(const std::string &data, bool decodeInverted, int
     const uint8_t *d = (const uint8_t *)data.data();
     nj_info ji;
     *ncomp = 0;
-    if (!nj_read_info(d, data.size(), &ji)) {
+    if (!nj_read_info(d, data.size(), &ji, 0)) {   // (the DCTDecode filter's ColorTransform is not read yet: Y Cb Cr)
         *ncomp = ji.ncomp;
         if (ji.supported && (uint64_t)ji.width * ji.height <= (128u << 20)) {
             size_t pitch[4] = {0}, total = 0, at[4] = {0};

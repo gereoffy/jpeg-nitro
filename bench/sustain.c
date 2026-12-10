@@ -49,7 +49,7 @@ int main(int argc, char **argv) {
         FILE *f = fopen(argv[i + 3], "rb");
         fseek(f, 0, SEEK_END); len[i] = ftell(f); fseek(f, 0, SEEK_SET);
         data[i] = malloc(len[i]); fread(data[i], 1, len[i], f); fclose(f);
-        nj_read_info(data[i], len[i], &fi[i]);
+        nj_read_info(data[i], len[i], &fi[i], 0);
         size_t tot = 0;
         for (int c = 0; c < fi[i].ncomp; c++) tot += ((fi[i].plane_w[c] + 255) & ~255) * (size_t)fi[i].plane_h[c];
         if (tot > maxtot) maxtot = tot;

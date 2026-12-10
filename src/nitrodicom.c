@@ -247,7 +247,7 @@ static int bare(const uint8_t *d, size_t n) {
     return d[0] == 0 && d[1] == 8 && d[2] == 0 && is_vr(d + 4);   // (big endian, explicit)
 }
 
-static int jpeg_frame(const uint8_t *s, size_t n, int *sof, int *prec, int *ycc);
+static int jpeg_frame(const uint8_t *s, size_t n, int *sof, int *prec);
 
 int ndcm_read_info(const uint8_t *d, size_t n, ndcm_info *in) {
     memset(in, 0, sizeof *in);
@@ -302,13 +302,13 @@ int ndcm_read_info(const uint8_t *d, size_t n, ndcm_info *in) {
         in->encapsulated = 1;   // (the fragments in an element of a defined length)
     if ((in->syntax == S_JPEG || in->syntax == S_LJPEG) && in->encapsulated) {   // which JPEG it is: its frame header
         size_t end = in->pixel_len < n - in->pixel_pos ? in->pixel_pos + in->pixel_len : n, p = in->pixel_pos;
-        int sof = 0, prec = 0, ycc = 0;
+        int sof = 0, prec = 0;
         if (rd32(d + p, 0) == 0xE000FFFE && rd32(d + p + 4, 0) <= end - p - 8) {   // the offset table, then the first fragment
             p += 8 + (size_t)rd32(d + p + 4, 0);
             if (p + 8 <= end && rd32(d + p, 0) == 0xE000FFFE) {
                 size_t sl = rd32(d + p + 4, 0);
                 if (sl > end - p - 8) sl = end - p - 8;
-                if (!jpeg_frame(d + p + 8, sl, &sof, &prec, &ycc)) {
+                if (!jpeg_frame(d + p + 8, sl, &sof, &prec)) {
                     if (sof == 0xC3) in->syntax = S_LJPEG;
                     else if (sof > 0xC2) in->error = "DICOM: this JPEG process is not supported (arithmetic, hierarchical)";
                     else if (prec != 8 && prec != 12) in->error = "DICOM: this JPEG precision is not supported";
@@ -481,10 +481,7 @@ static size_t jumps(const uint16_t *p, int rowlen, int h, int nc) {
 }
 
 // A JPEG stream's frame header: *sof its marker (0xC0 ...), *prec the samples' bits; 0 if it has one.
-// *ycc: the stream itself says its three components are Y Cb Cr (a JFIF marker, components of the
-// ids 1 2 3, or the last two with fewer samples), whatever the data set says.
-static int jpeg_frame(const uint8_t *s, size_t n, int *sof, int *prec, int *ycc) {
-    int jfif = 0;
+static int jpeg_frame(const uint8_t *s, size_t n, int *sof, int *prec) {
     JpegWalk jw;
     if (!jw_start(&jw, s, n)) return -1;
     for (;;) {
@@ -493,16 +490,10 @@ static int jpeg_frame(const uint8_t *s, size_t n, int *sof, int *prec, int *ycc)
         unsigned m = jw_next(&jw, &seg, &sl, NULL);   // (jpeg_markers.h: garbage and fill bytes skipped)
         if (!m || m == 0xDA) return -1;               // (no frame header before the scan)
         size_t l = sl + 2;
-        if (m == 0xE0 && l >= 7 && !memcmp(seg, "JFIF", 4)) jfif = 1;
         if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) {
             if (l < 8) return -1;
             *sof = m;
             *prec = seg[0];
-            *ycc = jfif;
-            if (seg[5] == 3 && l >= 8 + 9) {
-                if (seg[6] == 1 && seg[9] == 2 && seg[12] == 3) *ycc = 1;
-                if (seg[7] != seg[10] || seg[7] != seg[13]) *ycc = 1;
-            }
             return 0;
         }
     }
@@ -631,7 +622,10 @@ static int frame_get(const uint8_t *d, size_t n, const ndcm_info *in, int frame,
         }
     } else if (in->syntax == S_JPEG) {
         nj_info fi;
-        if (!nj_read_info(s, sl, &fi) && fi.bits == 12 && fi.ncomp == 1 && in->spp == 1 && fi.width == in->width && fi.height == in->height) {
+        // (three components the stream does not name: what the data set says, RGB or Y Cb Cr; some say RGB of what
+        // they wrote as Y Cb Cr, and the stream's own signs win: nj_read_info)
+        int rgb = in->photometric == P_RGB;
+        if (!nj_read_info(s, sl, &fi, rgb) && fi.bits == 12 && fi.ncomp == 1 && in->spp == 1 && fi.width == in->width && fi.height == in->height) {
             // 12 bits (grey: the extended process of CT, MR, X-ray pictures): 16-bit samples, the rows moved together
             size_t pw = (size_t)fi.plane_w[0], pitches[4] = {pw * 2, 0, 0, 0};
             uint16_t *buf = malloc(pw * (size_t)fi.plane_h[0] * 2 + 64), *planes[4] = {buf, NULL, NULL, NULL};
@@ -647,7 +641,7 @@ static int frame_get(const uint8_t *d, size_t n, const ndcm_info *in, int frame,
                 rc = 0;
             }
             free(buf);
-        } else if (!nj_read_info(s, sl, &fi) && (fi.supported || fi.rgb) && fi.width == in->width && fi.height == in->height &&
+        } else if (!nj_read_info(s, sl, &fi, rgb) && (fi.supported || fi.rgb) && fi.width == in->width && fi.height == in->height &&
             (fi.ncomp == 1 || fi.ncomp == 3) && fi.ncomp == in->spp) {
             size_t size[3] = {0}, total = 0, pitches[4] = {0};
             for (int c = 0; c < fi.ncomp; c++) size[c] = (size_t)fi.plane_w[c] * fi.plane_h[c], total += size[c], pitches[c] = (size_t)fi.plane_w[c];
@@ -661,12 +655,7 @@ static int frame_get(const uint8_t *d, size_t n, const ndcm_info *in, int frame,
                     f->bytes = 1;
                     f->stored = 8, f->shift = 0, f->is_signed = 0;
                     buf = NULL;
-                } else {
-                    // R G B components as they are when the stream says so (Adobe's marker, the ids R G B), or the
-                    // data set says RGB and the stream does not say Y Cb Cr (some say RGB of what they wrote as Y Cb Cr)
-                    int sof = 0, prec = 0, ycc = 0;
-                    jpeg_frame(s, sl, &sof, &prec, &ycc);
-                    fi.adobe = fi.rgb || (in->photometric == P_RGB && fi.adobe != 1 && !ycc) ? 0 : 1;
+                } else {   // (R G B or Y Cb Cr: fi.rgb)
                     if (bgrx) nc_jpeg_to_bgra(&fi, planes, pitches, 0, NULL, bgrx, pitch);
                     f->done = 1;
                 }

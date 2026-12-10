@@ -62,7 +62,11 @@ typedef struct {
 } nj_stats;
 
 // Parses the headers. Returns 0 if the file is a JPEG we could read at all.
-int nj_read_info(const uint8_t *data, size_t len, nj_info *info);
+// default_rgb: what three components are when the stream does not say (no Adobe marker, no JFIF, component ids
+// neither R G B nor 1 2 3, no subsampled chroma): 0 Y Cb Cr (the JPEG default), 1 R G B - a container that says
+// so (DICOM's Photometric Interpretation RGB; PDF's ColorTransform 0 and TIFF's Photometric could). What the
+// stream says wins over it (info->rgb, info->adobe).
+int nj_read_info(const uint8_t *data, size_t len, nj_info *info, int default_rgb);
 
 // Camera raw files (TIFF-based: Canon CR2, Nikon NEF, Sony ARW and others whose first
 // image is a reduced one; Fujifilm RAF; Panasonic RW2): the big JPEG the camera stored beside the

@@ -26,7 +26,7 @@ int main(int argc, char **argv) {
         fclose(f);
         memset(d + len, 0, 64);
         nj_info fi;
-        if (nj_read_info(d, (size_t)len, &fi) || !fi.supported) { free(d); continue; }
+        if (nj_read_info(d, (size_t)len, &fi, 0) || !fi.supported) { free(d); continue; }
         NvImage img = {0};   // (as nv_decode would describe the planes)
         size_t tot = 0;
         img.kind = NV_YUV;
