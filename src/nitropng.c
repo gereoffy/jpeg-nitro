@@ -22,7 +22,7 @@ static inline uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (u
 // pixels on an i9-13900K, under macOS (16 threads) and Linux (4): a 64 x 42 photo took 40 microseconds to unfilter
 // with 12 workers, 6 on the calling thread. (samples_png-test/threads, not in git)
 #define INFLATE_BYTES (160 << 10)    // compressed data in a chunk of the parallel inflate (from 480 KB: 3 chunks)
-#define UNFILTER_BYTES (192 << 10)   // filtered rows (not None) a worker of the filter reversal has
+#define UNFILTER_BYTES (256 << 10)   // filtered rows (not None) a worker of the filter reversal has
 #define BGRX_BYTES (8 << 10)         // decoded rows in a band of the BGRX conversion (at most 4 bands a CPU)
 
 // ---------------------------------------------------------------------------
@@ -523,13 +523,13 @@ static inline __attribute__((always_inline)) void unfilter_seg_bpp(uint8_t *row,
                 row[x + k] = (uint8_t)L[k];
             }
         break;
-    case 4:   // Paeth
+    case 4:   // Paeth: stb_image's form of the predictor (v2.30, public domain), the same choice as the specification's
+        // (all 2^24 cases checked) with fewer steps after the left pixel is known: min / max and two compares
         for (; x < b; x += bpp)
             for (int k = 0; k < bpp; k++) {
                 int up = prev ? prev[x + k] : 0, l = L[k], ul = UL[k];
-                int pa = abs(up - ul), pb = abs(l - ul), pc = abs(l + up - 2 * ul);
-                int m1 = -((pa <= pb) & (pa <= pc)), m2 = -(pb <= pc);   // branch-free select
-                int pr = (l & m1) | (~m1 & ((up & m2) | (ul & ~m2)));
+                int th = ul * 3 - (l + up), lo = l < up ? l : up, hi = l < up ? up : l;
+                int pr = th <= lo ? hi : hi <= th ? lo : ul;
                 L[k] = (uint8_t)(row[x + k] + pr);
                 row[x + k] = (uint8_t)L[k];
                 UL[k] = up;
