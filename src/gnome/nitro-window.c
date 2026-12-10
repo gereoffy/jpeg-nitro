@@ -425,23 +425,34 @@ static void undo_delete(NitroWindow *self) {
     go_to(self, i, 1);
 }
 
-// [ / ]: another page of a multi-page drawing (CorelDRAW), drawn on a worker thread; it replaces
-// the image when ready
+// The image on screen made again on a worker thread; it replaces the image when ready. [ / ]: another
+// page of a multi-page drawing (CorelDRAW). E / Shift+E, another frame: its file decoded again with the
+// changed setting, and of a drawing the page that is shown.
 typedef struct {
-    NitroVector *vector;
+    NitroVector *vector;   // the drawing a page is rendered of, or NULL: ...
+    GFile *file;           // ... the file decoded again
     int page;
-    unsigned serial;   // the image the page replaces
+    unsigned serial;       // the image it replaces
 } PageJob;
 
 static void page_job_free(gpointer data) {
     PageJob *j = data;
     nv_vector_unref(j->vector);
+    g_clear_object(&j->file);
     g_free(j);
 }
 
 static void page_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellable) {
     PageJob *j = data;
-    g_task_return_pointer(task, nitro_image_load_page(j->vector, j->page), (GDestroyNotify)nitro_image_free);
+    NitroImage *image = j->file ? nitro_image_load(j->file, NULL) : nitro_image_load_page(j->vector, j->page);
+    if (j->file && image && image->vector && j->page > 0 && j->page < nv_vector_pages(image->vector)) {
+        NitroImage *shown = nitro_image_load_page(image->vector, j->page);   // (the document loaded again: not its first page)
+        if (shown) {
+            nitro_image_free(image);
+            image = shown;
+        }
+    }
+    g_task_return_pointer(task, image, (GDestroyNotify)nitro_image_free);
 }
 
 static void page_done(GObject *source, GAsyncResult *result, gpointer user_data) {
@@ -460,6 +471,27 @@ static void page_done(GObject *source, GAsyncResult *result, gpointer user_data)
     }
 }
 
+static void page_job_start(NitroWindow *self, PageJob *j) {
+    GTask *task = g_task_new(self, NULL, page_done, NULL);
+    g_task_set_task_data(task, j, page_job_free);
+    g_task_run_in_thread(task, page_thread);
+    g_object_unref(task);
+}
+
+// The exposure correction, the frame shown or the drawings' background changed: the prefetched images
+// decoded with the old one are dropped; the one on screen stays there until its file is decoded again
+// (a drawing: the page that is shown).
+static void setting_changed(NitroWindow *self) {
+    PageJob *j = g_new0(PageJob, 1);
+    if (!nitro_loader_setting_changed(self->loader, &j->serial, &j->file)) {   // (not decoded with it, or not decoded yet)
+        page_job_free(j);
+        show_current(self);
+        return;
+    }
+    j->page = self->image && self->image->vector ? self->image->page : 0;
+    page_job_start(self, j);
+}
+
 // [ / ]: another page of a document; another frame of a file that has several (the setting changes and the
 // image is decoded again, as on E)
 static void show_page(NitroWindow *self, int delta) {
@@ -467,8 +499,7 @@ static void show_page(NitroWindow *self, int delta) {
         int frames = self->image->frames, fr = nv_frame_for(nv_frame_for(nitro_image_get_frame(), frames) + delta, frames);
         if (fr == nitro_image_get_frame()) return;
         nitro_image_set_frame(fr);
-        nitro_loader_setting_changed(self->loader);
-        show_current(self);
+        setting_changed(self);
         return;
     }
     if (!self->image || !self->image->vector) return;
@@ -478,10 +509,7 @@ static void show_page(NitroWindow *self, int delta) {
     j->vector = nv_vector_ref(self->image->vector);
     j->page = page;
     j->serial = self->image->serial;
-    GTask *task = g_task_new(self, NULL, page_done, NULL);
-    g_task_set_task_data(task, j, page_job_free);
-    g_task_run_in_thread(task, page_thread);
-    g_object_unref(task);
+    page_job_start(self, j);
 }
 
 // R / Shift+R: the image on screen turned a quarter clockwise / counter-clockwise (one whose EXIF orientation is
@@ -511,8 +539,7 @@ static void display_setting(NitroWindow *self, int delta) {
     } else {
         return;
     }
-    nitro_loader_setting_changed(self->loader);
-    show_current(self);
+    setting_changed(self);
 }
 
 static void set_files(NitroWindow *self, GPtrArray *files, gboolean lazy_directory) {

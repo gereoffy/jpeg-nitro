@@ -137,7 +137,12 @@ int nitro_loader_replace_image(NitroLoader *l, unsigned serial, NitroImage *imag
     return nv_loader_replace_image(l->L, serial, image);
 }
 
-void nitro_loader_setting_changed(NitroLoader *l) { nv_loader_drop(l->L, ld_stale, NULL, 0, NULL, NULL); }
+gboolean nitro_loader_setting_changed(NitroLoader *l, unsigned *serial, GFile **file) {
+    void *path = NULL;
+    gboolean current = nv_loader_drop(l->L, ld_stale, NULL, 1, serial, &path) != 0;
+    *file = path;   // (a reference: ld_path_dup)
+    return current;
+}
 
 void nitro_loader_vector_target_changed(NitroLoader *l) { nv_loader_drop(l->L, ld_too_small, NULL, 1, NULL, NULL); }
 

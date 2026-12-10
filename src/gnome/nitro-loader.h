@@ -33,9 +33,12 @@ void nitro_loader_insert_file(NitroLoader *loader, int index, GFile *file);
 // it is still there. Returns its index now, -1 if it is not there any more (image freed).
 int nitro_loader_replace_image(NitroLoader *loader, unsigned serial, NitroImage *image);
 
-// The DNG exposure correction (nitro_image_set_dng_ev3) or the drawings' background
-// (nv_vector_background) changed: images decoded with another one are dropped and decoded again.
-void nitro_loader_setting_changed(NitroLoader *loader);
+// The DNG exposure correction (nitro_image_set_dng_ev3), the frame shown (nitro_image_set_frame) or the
+// drawings' background (nv_vector_background) changed: the prefetched images decoded with another one are
+// dropped and decoded again. The current one stays (it is on screen): TRUE if it is one of them, with its
+// serial and a reference to its file, for the caller to decode it again and give it to
+// nitro_loader_replace_image.
+gboolean nitro_loader_setting_changed(NitroLoader *loader, unsigned *serial, GFile **file);
 // The size the drawings' pages are rendered for changed (nv_vector_set_target): the prefetched
 // pages too small for it are dropped and rendered again (the shown one is sharpened by the detail).
 void nitro_loader_vector_target_changed(NitroLoader *loader);
