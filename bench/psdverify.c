@@ -28,7 +28,7 @@ static uint8_t *decode(const char *fn, ps_info *fi, int nt, double *ms) {
     int rc = ps_decode(d, n, fi, o, nt, NULL);
     if (ms) *ms = now_ms() - t;
     free(d);
-    if (rc) { free(o); return NULL; }
+    if (rc < 0) { free(o); return NULL; }
     return o;
 }
 

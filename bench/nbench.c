@@ -100,6 +100,7 @@ static double run_once(Job *j, int nthreads, const char **mode) {
     } else {
         ps_stats st;
         rc = ps_decode(j->d, j->len, &j->si, j->out, nthreads, &st);
+        if (rc > 0) rc = 0;   // (damaged: decoded all the same)
         static const char *cn[4] = {"raw", "RLE", "ZIP", "ZIP+pred"};
         if (mode) *mode = cn[j->si.compression & 3];
     }

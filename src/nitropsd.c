@@ -3,6 +3,7 @@
 // nitropsd: multi-threaded PSD/PSB merged-image decoding. See nitropsd.h.
 #include "nitropsd.h"
 #include "nitropng.h"   // np_zlib_decompress
+#include "packbits.h"   // PackBits rows (shared with nitrotiff, nitrodicom)
 
 #include "nitro_os.h"   // parallel loop, clock, CPU count
 #include <stdlib.h>
@@ -58,28 +59,6 @@ int ps_read_info(const uint8_t *d, size_t len, ps_info *fi) {
     return 0;
 }
 
-// PackBits row: decodes exactly n bytes from [src, end); 0 if the row is valid
-// (fully used, exact length).
-static inline int unpackbits(const uint8_t *src, const uint8_t *end, uint8_t *dst, size_t n) {
-    size_t o = 0;
-    while (src < end) {
-        int c = *src++;
-        if (c < 128) {                       // c + 1 literal bytes
-            size_t k = (size_t)c + 1;
-            if (o + k > n || src + k > end) return -1;
-            memcpy(dst + o, src, k);
-            src += k;
-            o += k;
-        } else if (c > 128) {                // 257 - c repeats
-            size_t k = 257 - (size_t)c;
-            if (o + k > n || src >= end) return -1;
-            memset(dst + o, *src++, k);
-            o += k;
-        }                                    // 128: no-op
-    }
-    return o == n ? 0 : -1;
-}
-
 int ps_decode(const uint8_t *d, size_t len, const ps_info *fi, uint8_t *out, int nthreads, ps_stats *st) {
     ps_stats dummy;
     if (!st) st = &dummy;
@@ -92,13 +71,16 @@ int ps_decode(const uint8_t *d, size_t len, const ps_info *fi, uint8_t *out, int
     const size_t avail = len - fi->data_off;
     const size_t tasks = (size_t)(nthreads > 0 ? nthreads : nitro_ncpu()) * 8;   // row ranges, for balance
     const size_t nt = tasks < rows ? tasks : rows;
-    volatile int bad = 0, *const pbad = &bad;
+    volatile int bad = 0, damaged = 0, *const pdamaged = &damaged;
     st->mode = fi->compression;
     if (fi->compression == 0) {
-        if (fi->plane_size * P > avail) return -1;
+        size_t have = fi->plane_size * P;   // (cut off: what is there, the rest black)
+        if (have > avail) have = avail, damaged = 1;
         nitro_parallel(nt, ^(size_t t) {   // planes are contiguous in the file
             size_t a = fi->plane_size * P * t / nt, b = fi->plane_size * P * (t + 1) / nt;
-            memcpy(out + a, data + a, b - a);
+            size_t c = b < have ? b : have > a ? have : a;
+            memcpy(out + a, data + a, c - a);
+            memset(out + c, 0, b - c);
         });
     } else if (fi->compression == 1) {
         // row length table: channels * height entries (2 bytes, 4 in PSB); prefix sums give offsets
@@ -107,16 +89,15 @@ int ps_decode(const uint8_t *d, size_t len, const ps_info *fi, uint8_t *out, int
         size_t *off = malloc((rows + 1) * sizeof *off);
         if (!off) return -1;
         size_t o = all * cs;
-        for (size_t r = 0; r < rows; r++) {
-            off[r] = o;
+        for (size_t r = 0; r < rows; r++) {   // (cut off: the rows past the end are black)
+            off[r] = o < avail ? o : avail;
             o += cs == 4 ? be32(data + r * 4) : be16(data + r * 2);
         }
-        off[rows] = o;
-        if (o > avail) { free(off); return -1; }
-        nitro_parallel(nt, ^(size_t t) {
+        off[rows] = o < avail ? o : avail;
+        nitro_parallel(nt, ^(size_t t) {   // a damaged row: what it holds, the rest black; the other rows as they are
             size_t r0 = rows * t / nt, r1 = rows * (t + 1) / nt;
-            for (size_t r = r0; r < r1 && !*pbad; r++)
-                if (unpackbits(data + off[r], data + off[r + 1], out + r * W, W)) *pbad = 1;
+            for (size_t r = r0; r < r1; r++)
+                if (packbits(data + off[r], off[r + 1] - off[r], out + r * W, W, 1)) *pdamaged = 1;
         });
         free(off);
     } else {
@@ -139,5 +120,5 @@ int ps_decode(const uint8_t *d, size_t len, const ps_info *fi, uint8_t *out, int
         }
     }
     st->decode_ms = nitro_now_ms() - t0;
-    return bad ? -1 : 0;
+    return bad ? -1 : damaged;
 }

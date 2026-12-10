@@ -454,7 +454,9 @@ int nv_decode(uint8_t *data, size_t *len, int raw_orientation, int raw_read, con
             size_t P = (size_t)(pi.ncolor + pi.alpha);
             b = dec->get(pi.plane_size * P, cap, dec->ctx);
             ps_stats ps;
-            if (b && !ps_decode(data, n, &pi, b, dec->threads, &ps)) {
+            int r = b ? ps_decode(data, n, &pi, b, dec->threads, &ps) : -1;
+            if (r >= 0) {
+                img->damaged = r;   // (a damaged row's rest, the rows cut off: black)
                 img->kind = NV_PLANAR;
                 img->width = pi.width;
                 img->height = pi.height;

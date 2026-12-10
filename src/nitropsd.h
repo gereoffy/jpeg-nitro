@@ -44,7 +44,8 @@ int ps_read_info(const uint8_t *data, size_t len, ps_info *info);
 // Decodes ncolor (+ alpha) planes of plane_size bytes each into out:
 // plane c at out + c * plane_size. The colour of transparent pixels is as
 // Photoshop stores it (matted with white). nthreads <= 0: all CPUs.
-// Returns 0 on success.
+// Returns 0 on success, 1 when the image is damaged or cut off (decoded all the same: a damaged row's rest
+// and the rows not in the file black), -1 when it cannot be decoded.
 int ps_decode(const uint8_t *data, size_t len, const ps_info *info, uint8_t *out, int nthreads, ps_stats *stats);
 
 #ifdef __cplusplus

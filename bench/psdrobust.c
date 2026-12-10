@@ -20,7 +20,7 @@ static void run(const uint8_t *d, size_t n) {
     if (sz > ((size_t)1 << 31)) return;
     uint8_t *o = malloc(sz);
     int a = ps_decode(d, n, &fi, o, 1, NULL), b = ps_decode(d, n, &fi, o, 0, NULL);
-    decoded += !a || !b;
+    decoded += a >= 0 || b >= 0;
     free(o);
 }
 

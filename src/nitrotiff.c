@@ -5,6 +5,7 @@
 #include "nitropng.h"   // np_zlib_decompress: Deflate
 #include "nitro_os.h"   // parallel loop (a thread pool)
 #include "tiff.h"       // the TIFF directory (shared with nitrodng, nitrojpeg ...)
+#include "packbits.h"   // PackBits (shared with nitropsd, nitrodicom)
 #include "nitrojpeg.h"   // JPEG compression: lossy
 #include "nitrodng.h"    // JPEG compression: lossless (ndng_ljpeg_*)
 #include "nitro_convert.h"   // nc_jpeg_to_bgra
@@ -156,25 +157,6 @@ int nt_dir_size(const uint8_t *dir, size_t n, int le, int *width, int *height, i
 
 // ---------------------------------------------------------------------------
 // decompression of one strip / tile
-
-static void packbits(const uint8_t *s, size_t sl, uint8_t *d, size_t dl) {
-    size_t i = 0, o = 0;
-    while (i < sl && o < dl) {
-        int n = (int8_t)s[i++];
-        if (n >= 0) {   // n + 1 literal bytes
-            size_t c = MIN((size_t)n + 1, MIN(dl - o, sl - i));
-            memcpy(d + o, s + i, c);
-            o += c;
-            i += (size_t)n + 1;
-        } else if (n != -128) {   // the next byte 1 - n times
-            if (i >= sl) break;
-            size_t c = MIN((size_t)(1 - n), dl - o);
-            memset(d + o, s[i++], c);
-            o += c;
-        }
-    }
-    if (o < dl) memset(d + o, 0, dl - o);   // (short data: the rest stays black)
-}
 
 // TIFF LZW: codes of 9..12 bits MSB first, "early change". A code's string is kept as where it was
 // first written in the output and its length: decoding a code is one copy from earlier output.
@@ -514,7 +496,7 @@ static int decompress(const nt_info *in, const uint8_t *s, size_t sl, uint8_t *d
         memcpy(d, s, MIN(sl, dl));
         if (sl < dl) memset(d + sl, 0, dl - sl);
         break;
-    case 32773: packbits(s, sl, d, dl); break;
+    case 32773: packbits(s, sl, d, dl, 1); break;   // (damaged: the rest of the strip black)
     case 5: if (lzw(s, sl, d, dl)) return -1; break;
     case 8: case 32946: if (np_zlib_decompress(s, sl, d, dl, nthreads)) return -1; break;
     default: return ccitt(in, s, sl, d, w, rows, rowbytes, 0, NULL);

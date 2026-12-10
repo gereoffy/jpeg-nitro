@@ -4,6 +4,7 @@
 #include "nitrodicom.h"
 #include "nitro_convert.h"   // nc_jpeg_to_bgra
 #include "jpeg_markers.h"   // the marker segments (shared with nitrojpeg, nitrodng ...)
+#include "packbits.h"       // PackBits (shared with nitrotiff, nitropsd)
 #include "nitro_num.h"       // nn_strtod: decimal strings read the same in every locale
 #include "nitro_os.h"        // parallel loop (a thread pool)
 #include "nitrodng.h"        // the lossless JPEG decoder
@@ -447,16 +448,7 @@ static int rle(const uint8_t *s, size_t sl, const ndcm_info *in, Frame *f) {
         if (a < 64 || a > b) continue;   // (a damaged one: the plane stays zero)
         int c = k / bytes, j = k % bytes;   // component, its byte (0: the most significant)
         uint8_t *o = out + (size_t)c * plane * bytes + (size_t)(bytes - 1 - j);   // little endian samples
-        size_t w = 0;
-        for (size_t i = a; i < b && w < plane;) {
-            int ctl = (int8_t)s[i++];
-            if (ctl >= 0) {
-                for (int m = 0; m <= ctl && i < b && w < plane; m++) o[bytes * w++] = s[i++];
-            } else if (ctl != -128 && i < b) {
-                uint8_t v = s[i++];
-                for (int m = 0; m <= -ctl && w < plane; m++) o[bytes * w++] = v;
-            }
-        }
+        packbits(s + a, b - a, o, plane, (size_t)bytes);
     }
     f->p = f->own = out;
     f->len = plane * (size_t)segs;
