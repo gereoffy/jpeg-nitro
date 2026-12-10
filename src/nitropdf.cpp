@@ -1022,13 +1022,14 @@ plutovg_surface_t *newSurface(int w, int h) { return w > 0 && h > 0 ? plutovg_su
 // an inverting /Decode: Adobe's inverted ones come with one, Adobe's marker alone says nothing),
 // else by stb_image; nullptr if neither reads it. *ncomp: its components (0 if not known).
 // cmyk: the profile a CMYK one's inks go through (nullptr: nitro_cmyk's own).
-plutovg_surface_t *jpegSurface(const std::string &data, bool decodeInverted, int *ncomp, const ncm_profile *cmyk = nullptr) {
+// cs: what its /ColorTransform says three components are (NJ_CS_..., dctColours).
+plutovg_surface_t *jpegSurface(const std::string &data, bool decodeInverted, int *ncomp, int cs, const ncm_profile *cmyk = nullptr) {
     const uint8_t *d = (const uint8_t *)data.data();
     nj_info ji;
     *ncomp = 0;
-    if (!nj_read_info(d, data.size(), &ji, 0)) {   // (the DCTDecode filter's ColorTransform is not read yet: Y Cb Cr)
+    if (!nj_read_info(d, data.size(), &ji, cs)) {
         *ncomp = ji.ncomp;
-        if (ji.supported && (uint64_t)ji.width * ji.height <= (128u << 20)) {
+        if ((ji.supported || ji.rgb) && (uint64_t)ji.width * ji.height <= (128u << 20)) {   // (rgb: R G B as stored)
             size_t pitch[4] = {0}, total = 0, at[4] = {0};
             for (int c = 0; c < ji.ncomp; c++) {
                 pitch[c] = (size_t)ji.plane_w[c];
@@ -1235,6 +1236,13 @@ Val resource(nitropdf &P, Val res, const char *category, Val name) {
 }
 
 // the dictionary's value by its name or (an inline image's) abbreviation
+// What a DCTDecode image's three components are: its /ColorTransform 0: R G B as stored, which only an Adobe marker
+// in the stream overrides (PDF 32000-1, 7.4.8); 1 or none: Y Cb Cr unless the stream says R G B (NJ_CS_...).
+int dctColours(pp::Doc &doc, const ImageSource &src) {
+    Val ct = src.parms.t == pp::DICT ? doc.resolve(src.parms.get("ColorTransform")) : Val();
+    return ct.t != pp::NUL && ct.num(1) == 0 ? NJ_CS_RGB_ADOBE : NJ_CS_YCC;
+}
+
 Val key(pp::Doc &doc, Val d, const char *name, const char *abbr) {
     Val v = d.get(name);
     if (v.t == pp::NUL && abbr) v = d.get(abbr);
@@ -1290,7 +1298,7 @@ bool maskSamples(nitropdf &P, ImageSource &src, bool stencil, Samples &out) {
         bpc = 1;
     } else if (src.filter == "DCTDecode" || src.filter == "DCT") {
         int nc;
-        plutovg_surface_t *s = jpegSurface(src.data, false, &nc);
+        plutovg_surface_t *s = jpegSurface(src.data, false, &nc, dctColours(doc, src));
         if (!s) return false;
         out.w = plutovg_surface_get_width(s), out.h = plutovg_surface_get_height(s), out.n = 1;
         out.v.resize((size_t)out.w * out.h);
@@ -1375,7 +1383,7 @@ std::shared_ptr<Img> decodeImage(nitropdf &P, ImageSource &src, Val res, uint32_
     if (src.filter == "DCTDecode" || src.filter == "DCT") {
         auto dec = nums(doc, key(doc, d, "Decode", "D"));
         int nc;
-        img->s = jpegSurface(src.data, dec.size() >= 2 && dec[0] > dec[1], &nc, cs && cs->n == 4 ? cs->icc : nullptr);
+        img->s = jpegSurface(src.data, dec.size() >= 2 && dec[0] > dec[1], &nc, dctColours(doc, src), cs && cs->n == 4 ? cs->icc : nullptr);
         if (!img->s) {   // (one neither decoder reads: a grey area where the picture is)
             img->s = newSurface(1, 1);
             if (img->s) *(uint32_t *)plutovg_surface_get_data(img->s) = 0xffc0c0c0;

@@ -6222,7 +6222,7 @@ std::shared_ptr<Picture> pngPicture(const std::string &d) {
 std::shared_ptr<Picture> jpegPicture(const std::string &d) {
     const uint8_t *p = (const uint8_t *)d.data();
     nj_info in;
-    if (nj_read_info(p, d.size(), &in, 0)) return nullptr;
+    if (nj_read_info(p, d.size(), &in, NJ_CS_YCC)) return nullptr;
     if ((int64_t)in.width * in.height > (16 << 20)) return nullptr;
     if (in.ncomp != 1 && in.ncomp != 3) return stbPicture(d, (int64_t)in.width * in.height);   // (CMYK ...)
     std::vector<uint8_t> pl[3];

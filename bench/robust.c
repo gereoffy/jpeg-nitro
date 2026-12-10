@@ -18,7 +18,7 @@ static uint64_t rnd(void) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17;
 // Viewer decode path. Returns 0 nitrojpeg ok, 1 TurboJPEG fallback, 2 undecodable.
 static int decode_like_viewer(const uint8_t *d, size_t n) {
     nj_info fi;
-    if (!nj_read_info(d, n, &fi, 0) && fi.supported && fi.width <= 16384 && fi.height <= 16384) {
+    if (!nj_read_info(d, n, &fi, NJ_CS_YCC) && fi.supported && fi.width <= 16384 && fi.height <= 16384) {
         size_t pitch[3] = {0}, tot = 0, off[3] = {0};
         for (int c = 0; c < fi.ncomp; c++) { pitch[c] = (fi.plane_w[c] + 255) & ~255; off[c] = tot; tot += pitch[c] * fi.plane_h[c]; }
         uint8_t *buf = malloc(tot);

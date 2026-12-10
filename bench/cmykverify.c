@@ -32,7 +32,7 @@ int main(int argc, char **argv) {
         size_t n;
         uint8_t *d = load(argv[i], &n);
         nj_info fi;
-        if (!d || nj_read_info(d, n, &fi, 0) || fi.ncomp != 4 || !fi.supported) {
+        if (!d || nj_read_info(d, n, &fi, NJ_CS_YCC) || fi.ncomp != 4 || !fi.supported) {
             printf("%s: not a 4-component JPEG nitrojpeg decodes\n", argv[i]);
             free(d);
             continue;

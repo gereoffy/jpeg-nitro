@@ -624,8 +624,8 @@ static int frame_get(const uint8_t *d, size_t n, const ndcm_info *in, int frame,
         nj_info fi;
         // (three components the stream does not name: what the data set says, RGB or Y Cb Cr; some say RGB of what
         // they wrote as Y Cb Cr, and the stream's own signs win: nj_read_info)
-        int rgb = in->photometric == P_RGB;
-        if (!nj_read_info(s, sl, &fi, rgb) && fi.bits == 12 && fi.ncomp == 1 && in->spp == 1 && fi.width == in->width && fi.height == in->height) {
+        int cs = in->photometric == P_RGB ? NJ_CS_RGB : NJ_CS_YCC;
+        if (!nj_read_info(s, sl, &fi, cs) && fi.bits == 12 && fi.ncomp == 1 && in->spp == 1 && fi.width == in->width && fi.height == in->height) {
             // 12 bits (grey: the extended process of CT, MR, X-ray pictures): 16-bit samples, the rows moved together
             size_t pw = (size_t)fi.plane_w[0], pitches[4] = {pw * 2, 0, 0, 0};
             uint16_t *buf = malloc(pw * (size_t)fi.plane_h[0] * 2 + 64), *planes[4] = {buf, NULL, NULL, NULL};
@@ -641,7 +641,7 @@ static int frame_get(const uint8_t *d, size_t n, const ndcm_info *in, int frame,
                 rc = 0;
             }
             free(buf);
-        } else if (!nj_read_info(s, sl, &fi, rgb) && (fi.supported || fi.rgb) && fi.width == in->width && fi.height == in->height &&
+        } else if (!nj_read_info(s, sl, &fi, cs) && (fi.supported || fi.rgb) && fi.width == in->width && fi.height == in->height &&
             (fi.ncomp == 1 || fi.ncomp == 3) && fi.ncomp == in->spp) {
             size_t size[3] = {0}, total = 0, pitches[4] = {0};
             for (int c = 0; c < fi.ncomp; c++) size[c] = (size_t)fi.plane_w[c] * fi.plane_h[c], total += size[c], pitches[c] = (size_t)fi.plane_w[c];
