@@ -2094,17 +2094,15 @@ static int create_window(const wchar_t *first) {
 // ---------------------------------------------------------------------------
 // file association (--register / --unregister): for the current user, no admin rights
 
-// the extensions registered: the images', then the drawings' this build renders (nv_vector_exts)
-static const wchar_t *const g_assoc_exts[] = {L".jpg", L".jpeg", L".jpe", L".jfif", L".png", L".psd", L".psb", L".heic",
-                                              L".heif", L".avif", L".tif", L".tiff", L".webp", L".gif", L".bmp", L".cr2", L".nef", L".nrw", L".arw", L".raf", L".rw2", L".dng",
-                                              L".jp2", L".j2k", L".jpf", L".jpx", L".jph", L".jhc", L".jxl", L".dcm", L".pcx",
-                                              NULL};
+// the extensions registered: the images' (nv_image_exts: what the viewer opens from a folder), then the drawings'
+// this build renders (nv_vector_exts)
 static const wchar_t *assoc_ext(int i) {   // the i-th of them, NULL past the last (a static buffer: until the next call)
     static wchar_t w[16];
-    int n = (int)(sizeof g_assoc_exts / sizeof *g_assoc_exts) - 1;
-    if (i < n) return g_assoc_exts[i];
-    if (!nv_vector_exts[i - n]) return NULL;
-    swfmt(w, 16, L".%hs", nv_vector_exts[i - n]);
+    int n = 0;
+    while (nv_image_exts[n]) n++;
+    const char *e = i < n ? nv_image_exts[i] : nv_vector_exts[i - n];
+    if (!e) return NULL;
+    swfmt(w, 16, L".%hs", e);
     return w;
 }
 #define PROGID L"NitroView.Image"
@@ -2139,8 +2137,8 @@ static int do_register(void) {
     if (bad) { fprintf(stderr, "could not write the registry\n"); return 1; }
     char formats[128] = "";   // (the drawings this build renders)
     if (*nv_vector_formats()) snprintf(formats, sizeof formats, ", %s", nv_vector_formats());
-    printf("NitroView is registered for JPEG, JPEG 2000, PNG, PSD, HEIC, AVIF, TIFF, WebP, GIF, BMP, camera raws (DNG, CR2, NEF,\n"
-           "ARW, RAF, RW2)%s (%s).\n"
+    printf("NitroView is registered for JPEG, JPEG 2000, JPEG XL, PNG, PSD, HEIC, AVIF, TIFF, WebP, GIF, BMP, DICOM, PCX,\n"
+           "camera raws (DNG, CR2, NEF, ARW, RAF, RW2)%s (%s).\n"
            "Windows lets only you choose the default app: in the Settings page that opens now, pick NitroView\n"
            "(or right-click an image > Open with > Choose another app > NitroView, \"Always\").\n"
            "After moving nitroview.exe, run --register again; --unregister removes all of it.\n",
