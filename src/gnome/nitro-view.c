@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "nitro-view.h"
 #include "nitro-image.h"
-#include "../nitro_view.h"   // the zoom / fit / pan arithmetic (shared by the viewers)
+#include "../nitro_view.h"   // the zoom / fit / pan arithmetic, a drawing's sharp detail (shared by the viewers)
 
 #include <math.h>
 
@@ -12,15 +12,16 @@ struct _NitroView {
     NitroVector *vector;      // a vector drawing: its document and page, for the sharp detail when
     int page;                 //   zoomed in (texture pixels per document unit: vector_scale)
     double vector_scale;
-    GdkTexture *detail;       // a vector drawing zoomed in: the visible part at screen resolution,
-    double detail_scale;      //   at this scale (device pixels per texture pixel), its top-left
-    int detail_x, detail_y;   //   device pixel (from the texture's origin) and size
-    int detail_w, detail_h;
+    GdkTexture *detail;       // a vector drawing zoomed in: the sharp detail (nitro_view.h), rendered
+    double detail_scale;      //   at this scale (device pixels per texture pixel) over this rectangle
+    double detail_dx, detail_dy, detail_dw, detail_dh;   // of the texture (texture pixels)
     guint detail_gen;         // bumped when the image changes: renders in flight are dropped
+    gboolean detail_want;     // a detail is wanted, of this part: rendered when the view has been still
+    NvDetailRect want_r;      //   for a moment (detail_timer)
+    guint detail_timer;
     gboolean detail_busy;     // a render is in flight (one at a time), of this part (stopped through
     GCancellable *detail_cancel;   //   detail_cancel when another part is wanted)
-    double busy_scale;
-    int busy_x, busy_y, busy_w, busy_h;
+    NvDetailRect busy_r;
     guint changed_source;     // "view-changed" after an allocation changed the fit scale
     double source_width;
     double source_height;
@@ -49,7 +50,7 @@ static gboolean has_image(NitroView *self) {
 }
 
 // ---------------------------------------------------------------------------
-// vector drawing detail: rendered on a worker thread, drawn over the texture when it is ready
+// vector drawing detail (the rules: nitro_view.h): rendered on a worker thread
 
 typedef struct {
     NitroVector *vector;
@@ -79,65 +80,84 @@ static void detail_done(GObject *source, GAsyncResult *result, gpointer user_dat
     GdkTexture *t = g_task_propagate_pointer(G_TASK(result), NULL);
     self->detail_busy = FALSE;
     g_clear_object(&self->detail_cancel);
+    if (j->gen == self->detail_gen) self->detail_want = FALSE;   // (no longer on its way: failed or stopped, asked for again)
     if (t && j->gen == self->detail_gen) {
         g_clear_object(&self->detail);
         self->detail = t;
         self->detail_scale = j->r.scale;
-        self->detail_x = j->r.x;
-        self->detail_y = j->r.y;
-        self->detail_w = j->r.w;
-        self->detail_h = j->r.h;
+        self->detail_dx = j->r.dx;
+        self->detail_dy = j->r.dy;
+        self->detail_dw = j->r.dw;
+        self->detail_dh = j->r.dh;
     } else if (t) {
         g_object_unref(t);
     }
     gtk_widget_queue_draw(GTK_WIDGET(self));   // (draws it, or asks for the part now visible)
 }
 
-// A vector drawing zoomed in beyond its texture: draws the sharp detail if it covers the visible
-// part at this scale, else asks for it (the texture, already drawn, stays until then).
-static void vector_detail(NitroView *self, GtkSnapshot *snapshot, double scale, int factor, double x, double y) {
-    if (!self->vector || scale <= 1.0 + 1e-9) return;
-    double vw = gtk_widget_get_width(GTK_WIDGET(self)) * factor, vh = gtk_widget_get_height(GTK_WIDGET(self)) * factor;
-    // the visible part, in device pixels from the texture's origin
-    NvDetailRect r;
-    if (!nv_vector_detail_rect(self->source_width, self->source_height, scale, x * factor, y * factor, vw, vh, &r)) return;
-    if (self->detail && self->detail_scale == scale && self->detail_x <= r.x && self->detail_y <= r.y &&
-        self->detail_x + self->detail_w >= r.x + r.w && self->detail_y + self->detail_h >= r.y + r.h) {
-        graphene_rect_t bounds = GRAPHENE_RECT_INIT((float)(x + (double)self->detail_x / factor),
-                                                     (float)(y + (double)self->detail_y / factor),
-                                                     (float)((double)self->detail_w / factor),
-                                                     (float)((double)self->detail_h / factor));
-        gtk_snapshot_append_texture(snapshot, self->detail, &bounds);
-        return;
-    }
-    if (self->detail_busy) {   // (stopped if it is not this part: asks again when that one is done)
-        if (self->busy_scale != scale || self->busy_x != r.x || self->busy_y != r.y || self->busy_w != r.w || self->busy_h != r.h)
-            g_cancellable_cancel(self->detail_cancel);
-        return;
+static gboolean same_part(const NvDetailRect *a, const NvDetailRect *b) {
+    return a->scale == b->scale && a->dx == b->dx && a->dy == b->dy && a->dw == b->dw && a->dh == b->dh;
+}
+
+static gboolean detail_timeout(gpointer data) {   // the view has been still: render the wanted part
+    NitroView *self = NITRO_VIEW(data);
+    self->detail_timer = 0;
+    if (self->detail_busy) {   // (another still renders, stopped if it is not this one: when it is done, the view asks again)
+        if (!same_part(&self->busy_r, &self->want_r)) g_cancellable_cancel(self->detail_cancel);
+        self->detail_want = FALSE;
+        return G_SOURCE_REMOVE;
     }
     DetailJob *j = g_new0(DetailJob, 1);
     j->vector = nv_vector_ref(self->vector);
     j->page = self->page;
     j->vector_scale = self->vector_scale;
-    j->r = r;
+    j->r = self->want_r;
     j->gen = self->detail_gen;
     j->cancel = g_cancellable_new();
     self->detail_busy = TRUE;
     self->detail_cancel = g_object_ref(j->cancel);
-    self->busy_scale = scale;
-    self->busy_x = r.x;
-    self->busy_y = r.y;
-    self->busy_w = r.w;
-    self->busy_h = r.h;
+    self->busy_r = j->r;
     GTask *task = g_task_new(self, NULL, detail_done, NULL);
     g_task_set_task_data(task, j, detail_job_free);
     g_task_run_in_thread(task, detail_thread);
     g_object_unref(task);
+    return G_SOURCE_REMOVE;
+}
+
+// A vector drawing zoomed in beyond its texture (drawn at x, y): draws the last sharp detail where it
+// belongs, and asks for a new one if it does not cover the visible part at this scale.
+static void vector_detail(NitroView *self, GtkSnapshot *snapshot, double scale, int factor, double x, double y) {
+    if (!self->vector) return;
+    if (!nv_detail_wanted(scale)) {   // the texture is sharp enough
+        g_clear_object(&self->detail);
+        self->detail_want = FALSE;
+        return;
+    }
+    double iw = self->source_width, ih = self->source_height, x0 = x * factor, y0 = y * factor;
+    double vw = gtk_widget_get_width(GTK_WIDGET(self)) * factor, vh = gtk_widget_get_height(GTK_WIDGET(self)) * factor;
+    NvDetailRect r;
+    int any = nv_vector_detail_rect(iw, ih, scale, x0, y0, vw, vh, NITRO_MAX_TEX, &r);
+    if (self->detail) {
+        double k = scale / factor;
+        graphene_rect_t bounds = GRAPHENE_RECT_INIT((float)(x + self->detail_dx * k), (float)(y + self->detail_dy * k),
+                                                     (float)(self->detail_dw * k), (float)(self->detail_dh * k));
+        gtk_snapshot_append_texture(snapshot, self->detail, &bounds);
+        if (nv_detail_covers(self->detail_scale, self->detail_dx, self->detail_dy, self->detail_dw, self->detail_dh, scale, x0,
+                             y0, iw, ih, vw, vh))
+            return;
+    }
+    if (!any || (self->detail_want && same_part(&self->want_r, &r))) return;   // (already on its way)
+    self->detail_want = TRUE;
+    self->want_r = r;
+    g_clear_handle_id(&self->detail_timer, g_source_remove);   // (each change postpones it)
+    self->detail_timer = g_timeout_add(NV_DETAIL_DELAY_MS, detail_timeout, self);
 }
 
 static void drop_detail(NitroView *self) {
     g_clear_object(&self->detail);
     self->detail_gen++;
+    self->detail_want = FALSE;
+    g_clear_handle_id(&self->detail_timer, g_source_remove);
     if (self->detail_cancel) g_cancellable_cancel(self->detail_cancel);
 }
 
@@ -226,8 +246,7 @@ static void nitro_view_snapshot(GtkWidget *widget, GtkSnapshot *snapshot) {
     double x = round(width / 2.0 - center_x * scale / factor);
     double y = round(height / 2.0 - center_y * scale / factor);
 
-    double rounded = round(scale);
-    gboolean integer_zoom = scale >= 2.0 && fabs(scale - rounded) < 1e-9;
+    gboolean integer_zoom = nv_nearest(scale, self->vector != NULL);
     // integer zoom >= 200%: exact pixel blocks; smaller than 100%: mipmaps (a plain linear
     // filter would skip most pixels of a big photo and shimmer); otherwise linear
     GskScalingFilter filter = integer_zoom ? GSK_SCALING_FILTER_NEAREST

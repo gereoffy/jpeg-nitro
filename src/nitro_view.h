@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 A'rpi - part of jpeg-nitro (https://github.com/gereoffy/jpeg-nitro)
 //
-// nitro_view.h: the zoom / fit / pan arithmetic the four viewers share, and their window title
-// (header-only). Sizes are in device pixels: the image's as displayed (after its EXIF orientation),
+// nitro_view.h: the zoom / fit / pan arithmetic the four viewers share, the rules of a drawing's sharp
+// detail, and their window title (header-only). Sizes are in device pixels: the image's as displayed (after its EXIF orientation),
 // the view's. The viewers keep their own state (zoomed, scale, the image point at the view centre)
 // and window handling; these are the rules all of them apply to it.
 #pragma once
@@ -99,6 +99,30 @@ static inline double nv_zoom_step(double cur, double fit, double f, int continuo
     if (r >= 1 && fabs(ns - r) < 1e-6 * r) ns = r;
     if (!continuous && fabs(ns - fit) < 0.02 * fit) ns = fit;
     return ns;
+}
+
+// Integer zoom of 200% or more draws a picture's pixels as exact blocks (the nearest pixel is sampled). Not a
+// drawing's (a vector image): its pixels are not its own, it stays smooth until its sharp detail is there.
+static inline int nv_nearest(double s, int drawing) { return s >= 2 && s == floor(s) && !drawing; }
+
+// A drawing zoomed in beyond its decoded image gets a sharp detail: the visible part (nv_vector_detail_rect)
+// rendered again at screen resolution on another thread, once the zoom and position have been still for
+// NV_DETAIL_DELAY_MS, and drawn over the image. Until a new one is there, the last one is drawn where it belongs
+// (scaled), so zooming stays smooth and only sharpens when it stops. One render at a time, stopped when another
+// part is wanted meanwhile.
+#define NV_DETAIL_DELAY_MS 80
+// Whether a drawing shown at scale s (device pixels per decoded pixel) is to have one: the decoded image is not
+// sharp enough.
+static inline int nv_detail_wanted(double s) { return s > 1.001; }
+// Whether the detail rendered at scale ds over the image's rectangle dx, dy, dw, dh (decoded pixels) still serves
+// the view: a vw x vh view showing the image (iw x ih decoded pixels) at scale s, its top-left at device pixel
+// (x0, y0). Its scale, and it covers the visible part (half a pixel spare); else a new one is wanted.
+static inline int nv_detail_covers(double ds, double dx, double dy, double dw, double dh, double s, double x0, double y0,
+                                   double iw, double ih, double vw, double vh) {
+    double vl = x0 > 0 ? x0 : 0, vt = y0 > 0 ? y0 : 0;
+    double vr = x0 + iw * s < vw ? x0 + iw * s : vw, vb = y0 + ih * s < vh ? y0 + ih * s : vh;
+    return fabs(ds - s) <= 1e-9 * s && x0 + dx * s <= vl + 0.5 && y0 + dy * s <= vt + 0.5 && x0 + (dx + dw) * s >= vr - 0.5 &&
+           y0 + (dy + dh) * s >= vb - 0.5;
 }
 
 // The window title of the current image: "name  50% (fit)  (3/12)  4000x3000  decode 12.3 ms", then what

@@ -36,7 +36,7 @@
 #include "nitrotiff.h"
 #include "nitro_load.h"       // reading and decoding image files (shared by the viewers)
 #include "nitro_prefetch.h"   // the image cache and background decoder (shared too)
-#include "nitro_view.h"       // the zoom / fit / pan arithmetic, the window title (shared too)
+#include "nitro_view.h"       // the zoom / fit / pan arithmetic, a drawing's sharp detail, the window title (shared too)
 #include "nitro_help.h"       // the help text (shared too)
 #ifdef NV_DAV1D
 #include "nitroavif.h"   // AVIF: AV1 through dav1d
@@ -1229,6 +1229,11 @@ static float density(void) {
 }
 
 static int shown_orientation(const Decoded *d) { return nv_orientation_turn(d->orientation, d->turn); }   // EXIF's, and the user's turns
+#ifdef NV_VECTOR
+#define is_drawing(d) ((d)->vec != NULL)
+#else
+#define is_drawing(d) 0
+#endif
 static void display_size(const Decoded *d, double *iw, double *ih) {   // after the rotation
     nv_display_size(d->width, d->height, shown_orientation(d), iw, ih);
 }
@@ -1715,7 +1720,7 @@ static DrawParams draw_params(const Decoded *d, double s) {
     double x0 = round(V.vw / 2.0 - cx * s), y0 = round(V.vh / 2.0 - cy * s);
     DrawParams p = {{(float)(x0 / V.vw * 2 - 1), (float)(1 - y0 / V.vh * 2)},
                     {(float)(2 * iw * s / V.vw), (float)(2 * ih * s / V.vh)},
-                    shown_orientation(d), s >= 2 && s == floor(s)};
+                    shown_orientation(d), nv_nearest(s, is_drawing(d))};
     return p;
 }
 
@@ -1743,21 +1748,21 @@ static void draw_quad(GLuint tex, const DrawParams *p, GLuint sampler) {
 }
 
 #ifdef NV_VECTOR
-// A vector image zoomed in beyond its decoded size (more than one device pixel per decoded pixel):
-// the visible part (nv_vector_detail_rect) is rendered again at screen resolution ~80 ms after
-// the zoom or position last changed (a background thread), and drawn over the image; until then
-// the previous one is scaled.
+// A drawing zoomed in beyond its decoded size: its sharp detail (the rules: nitro_view.h), rendered on a
+// background thread.
 static int detail_target(const Decoded *d, NvDetailRect *r) {   // (after draw_params: same centre)
     if (!d->vec) return 0;
     double iw, ih;
     display_size(d, &iw, &ih);
     double s = current_scale(d);
-    if (s <= 1.01) return 0;
+    if (!nv_detail_wanted(s)) return 0;
     double cx = V.zoomed ? V.cx : iw / 2, cy = V.zoomed ? V.cy : ih / 2;
-    return nv_vector_detail_rect(iw, ih, s, round(V.vw / 2.0 - cx * s), round(V.vh / 2.0 - cy * s), V.vw, V.vh, r);
+    return nv_vector_detail_rect(iw, ih, s, round(V.vw / 2.0 - cx * s), round(V.vh / 2.0 - cy * s), V.vw, V.vh, g_max_tex, r);
 }
-static int detail_current(const Decoded *d, const NvDetailRect *r) {
-    return d->dtex && d->dscale == r->scale && d->dx == r->dx && d->dy == r->dy && d->dw == r->dw && d->dh == r->dh;
+static int detail_current(const Decoded *d, const NvDetailRect *r) {   // (r: detail_target's)
+    double iw, ih;
+    display_size(d, &iw, &ih);
+    return d->dtex && nv_detail_covers(d->dscale, d->dx, d->dy, d->dw, d->dh, r->scale, r->ox, r->oy, iw, ih, V.vw, V.vh);
 }
 
 typedef struct {
@@ -1934,7 +1939,7 @@ static void render(void) {
             }
             if (!detail_current(d, &r)) {   // (each change postpones it)
                 if (V.detail_timer) SDL_RemoveTimer(V.detail_timer);
-                V.detail_timer = SDL_AddTimer(80, timer_post, (void *)(intptr_t)EV_DETAIL_TIMER);
+                V.detail_timer = SDL_AddTimer(NV_DETAIL_DELAY_MS, timer_post, (void *)(intptr_t)EV_DETAIL_TIMER);
             }
         }
 #endif

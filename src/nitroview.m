@@ -37,7 +37,7 @@
 #include "nitrotiff.h"
 #include "nitro_load.h"       // reading and decoding image files (shared by the viewers)
 #include "nitro_prefetch.h"   // the image cache and background decoder (shared too)
-#include "nitro_view.h"       // the zoom / fit / pan arithmetic, the window title (shared too)
+#include "nitro_view.h"       // the zoom / fit / pan arithmetic, a drawing's sharp detail, the window title (shared too)
 #include "nitro_help.h"       // the help text (shared too)
 #include <pthread/qos.h>
 #ifdef NV_DAV1D
@@ -1398,7 +1398,7 @@ static int debug_zoom(void) {   // NV_DEBUG_ZOOM=1: log wheel / pinch events and
     double s = [self placement:d view:ds x0:&x0 y0:&y0];
     DrawParams p = {{(float)(x0 / ds.width * 2 - 1), (float)(1 - y0 / ds.height * 2)},
                     {(float)(2 * iw * s / ds.width), (float)(2 * ih * s / ds.height)},
-                    (uint32_t)shown_orientation(d), (uint32_t)(s >= 2 && s == floor(s) && !d.vector)};
+                    (uint32_t)shown_orientation(d), (uint32_t)nv_nearest(s, d.vector != NULL)};
     return p;
 }
 
@@ -1519,18 +1519,14 @@ static int debug_zoom(void) {   // NV_DEBUG_ZOOM=1: log wheel / pinch events and
 #ifdef NV_VECTOR
 static int detail_cancelled(void *flag) { return atomic_load((_Atomic int *)flag); }
 
-// A drawing zoomed in beyond its decoded size (more than one device pixel per decoded pixel):
-// once the zoom / position has been still for a moment, the visible part (+ a margin
-// for panning) is rendered again at screen resolution on a background queue and
-// drawn over the decoded image, one render at a time (stopped when another view is wanted
-// meanwhile). Until then the previous detail is drawn where it belongs (scaled), so zooming
-// stays smooth and only sharpens when it stops.
+// A drawing zoomed in beyond its decoded size: its sharp detail (the rules: nitro_view.h), rendered on a
+// background queue.
 - (void)vectorDetail:(Decoded *)d encoder:(id<MTLRenderCommandEncoder>)re view:(CGSize)ds {
     if (_detailFor != d) { _detailTex = nil; _detailFor = nil; }
     double iw, ih, x0, y0;
     display_size(d, &iw, &ih);
     double s = [self placement:d view:ds x0:&x0 y0:&y0];
-    if (s <= 1.001) {   // the decoded image is sharp enough
+    if (!nv_detail_wanted(s)) {   // the decoded image is sharp enough
         _detailTex = nil;
         _detailFor = nil;
         _wantFor = nil;
@@ -1538,8 +1534,7 @@ static int detail_cancelled(void *flag) { return atomic_load((_Atomic int *)flag
     }
     // visible part in device pixels, integer, within the image
     NvDetailRect r;
-    int any = nv_vector_detail_rect(iw, ih, s, x0, y0, ds.width, ds.height, &r);
-    double vl = MAX(0, x0), vt = MAX(0, y0), vr = MIN(ds.width, x0 + iw * s), vb = MIN(ds.height, y0 + ih * s);
+    int any = nv_vector_detail_rect(iw, ih, s, x0, y0, ds.width, ds.height, MAX_TEX, &r);
     if (_detailTex) {
         double *q = _detailRect;
         DrawParams p = {{(float)((x0 + q[0] * s) / ds.width * 2 - 1), (float)(1 - (y0 + q[1] * s) / ds.height * 2)},
@@ -1548,10 +1543,7 @@ static int detail_cancelled(void *flag) { return atomic_load((_Atomic int *)flag
         [re setFragmentBytes:&p length:sizeof p atIndex:0];
         [re setFragmentTexture:_detailTex atIndex:0];
         [re drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
-        // still right: same scale and it covers the view
-        if (fabs(_detailScale - s) <= 1e-9 * s && x0 + q[0] * s <= vl + 0.5 && y0 + q[1] * s <= vt + 0.5 &&
-            x0 + (q[0] + q[2]) * s >= vr - 0.5 && y0 + (q[1] + q[3]) * s >= vb - 0.5)
-            return;
+        if (nv_detail_covers(_detailScale, q[0], q[1], q[2], q[3], s, x0, y0, iw, ih, ds.width, ds.height)) return;
     }
     if (!any) return;
     double want[4] = {r.dx, r.dy, r.dw, r.dh};
@@ -1561,11 +1553,10 @@ static int detail_cancelled(void *flag) { return atomic_load((_Atomic int *)flag
     memcpy(_wantRect, want, sizeof want);
     unsigned req = ++_detailReq;
     CGRect wr = CGRectMake(want[0], want[1], want[2], want[3]);
-    int w = MIN(MAX_TEX, r.w), h = MIN(MAX_TEX, r.h);
-    r.w = w, r.h = h;
+    int w = r.w, h = r.h;
     if (!_vectorQueue) _vectorQueue = dispatch_queue_create("nitroview.vector", DISPATCH_QUEUE_SERIAL);
     __weak ViewerView *ws = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 80 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NV_DETAIL_DELAY_MS * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         ViewerView *v = ws;
         if (!v || req != v->_detailReq) return;   // moved on meanwhile: a newer request follows
         if (v->_detailBusy) {   // (another still renders, stopped if it is not this one: when it is done, the view asks again)

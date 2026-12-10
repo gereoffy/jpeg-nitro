@@ -446,7 +446,8 @@ uint8_t *nv_vector_render_page(NvVector *v, int page, const NvDecoder *dec, NvPa
     return buf;
 }
 
-int nv_vector_detail_rect(double iw, double ih, double scale, double ox, double oy, double vw, double vh, NvDetailRect *r) {
+int nv_vector_detail_rect(double iw, double ih, double scale, double ox, double oy, double vw, double vh, int max_tex,
+                          NvDetailRect *r) {
     memset(r, 0, sizeof *r);
     r->ox = ox;
     r->oy = oy;
@@ -462,6 +463,8 @@ int nv_vector_detail_rect(double iw, double ih, double scale, double ox, double 
     r->dy = (t - oy) / scale;
     r->dw = r->w / scale;
     r->dh = r->h / scale;
+    if (r->w > max_tex) r->w = max_tex;
+    if (r->h > max_tex) r->h = max_tex;
     return 1;
 }
 
