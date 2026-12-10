@@ -14,6 +14,7 @@
 #include "nitro_font.h"
 #include "nitro_num.h"   // (nn_strtod: numbers read the same in every locale)
 #include "nitrojpeg.h"   // (the pictures a diagram holds as data: URIs)
+#include "nitro_convert.h"   // (nc_jpeg_to_bgra)
 #include "nitrosvg.h"
 
 #include <libxml/parser.h>
@@ -6191,7 +6192,7 @@ bool readModel(xmlNode *model, Page &page, size_t &budget) {
 
 // --- the pictures (data: URIs: PNG, JPEG, SVG) -----------------------------------------
 
-// a picture our own decoders leave (an interlaced PNG, a progressive JPEG ...): stb_image, as plutovg has it built in;
+// a picture our own decoders leave (an interlaced PNG; a CMYK, multi-scan baseline or damaged JPEG ...): stb_image, as plutovg has it built in;
 // premultiplied BGRA as ours (at most 16 megapixels: its size read first)
 std::shared_ptr<Picture> stbPicture(const std::string &d, int64_t pixels) {
     if (pixels <= 0 || pixels > (16 << 20) || d.size() > (size_t)INT32_MAX) return nullptr;
@@ -6231,23 +6232,12 @@ std::shared_ptr<Picture> jpegPicture(const std::string &d) {
         pl[c].resize((size_t)in.plane_w[c] * in.plane_h[c]);
         planes[c] = pl[c].data(), pitch[c] = (size_t)in.plane_w[c];
     }
-    if (nj_decode_planes(p, d.size(), &in, planes, pitch, 1, nullptr)) return stbPicture(d, (int64_t)in.width * in.height);   // (progressive ...)
+    // (threads by nitrojpeg's own rules: a small picture, or one decoded inside a parallel loop, on this thread)
+    if (nj_decode_planes(p, d.size(), &in, planes, pitch, 0, nullptr)) return stbPicture(d, (int64_t)in.width * in.height);   // (multi-scan baseline, damaged ...)
     auto pic = std::make_shared<Picture>();
     pic->w = in.width, pic->h = in.height;
     pic->px.resize((size_t)in.width * in.height * 4);
-    for (int y = 0; y < in.height; y++)
-        for (int x = 0; x < in.width; x++) {
-            uint8_t *o = pic->px.data() + ((size_t)y * in.width + x) * 4;
-            auto at = [&](int c) { return (int)pl[c][(size_t)(y * in.v[c] / in.vmax) * pitch[c] + x * in.h[c] / in.hmax]; };
-            int R, G, B;
-            if (in.ncomp == 1) R = G = B = at(0);
-            else if (in.adobe == 0 || in.rgb) R = at(0), G = at(1), B = at(2);   // (stored as R G B: Adobe's transform 0, or ids 'R' 'G' 'B')
-            else {   // (BT.601 YCbCr, full range)
-                double Y = at(0), cb = at(1) - 128.0, cr = at(2) - 128.0;
-                R = (int)std::lround(Y + 1.402 * cr), G = (int)std::lround(Y - 0.344136 * cb - 0.714136 * cr), B = (int)std::lround(Y + 1.772 * cb);
-            }
-            o[0] = (uint8_t)std::clamp(B, 0, 255), o[1] = (uint8_t)std::clamp(G, 0, 255), o[2] = (uint8_t)std::clamp(R, 0, 255), o[3] = 255;
-        }
+    nc_jpeg_to_bgra(&in, planes, pitch, 0, nullptr, pic->px.data(), (size_t)in.width * 4);   // (grey, YCbCr or R G B; opaque)
     return pic;
 }
 std::shared_ptr<Picture> svgPicture(const std::string &d, double side) {   // (drawn at side pixels on its longer side, transparent)

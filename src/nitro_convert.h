@@ -23,7 +23,7 @@ extern "C" {
 void nc_yuv_to_rgb(const NvImage *img, const uint8_t *buf, uint8_t *dst, size_t stride);
 
 // A JPEG's planes from nj_decode_planes (its nj_info: any sampling, 1, 3 or 4 components) -> opaque
-// BGRA, 4 bytes per pixel, upsampled as above: gray, YCbCr, RGB (Adobe's transform 0), CMYK and
+// BGRA, 4 bytes per pixel, upsampled as above: gray, YCbCr, RGB (Adobe's transform 0, or the ids R G B), CMYK and
 // YCCK by cmyk (a row of C M Y K bytes, 255 full ink, to B G R A in place: nitro_cmyk's
 // ncm_row_bgra) or, if NULL, the simple formula (no profile); inverted: the CMYK values are as
 // Adobe stores them (255 no ink), else 255 is full ink.

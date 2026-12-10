@@ -193,8 +193,8 @@ void nc_jpeg_to_bgra(const nj_info *fi, uint8_t *const planes[4], const size_t p
     Comp comps[4];
     int nc = fi->ncomp;
     for (int k = 0; k < nc; k++) comp_init(&comps[k], planes[k], pitch[k], fi->width, fi->height, fi->h[k], fi->v[k], fi->hmax, fi->vmax);
-    // (3: YCbCr unless Adobe's transform says none; 4: YCCK only when it says so)
-    int ycc = nc == 3 ? fi->adobe != 0 : nc == 4 && fi->adobe == 2;
+    // (3: YCbCr unless Adobe's transform says none or the components are R G B; 4: YCCK only when Adobe's says so)
+    int ycc = nc == 3 ? fi->adobe != 0 && !fi->rgb : nc == 4 && fi->adobe == 2;
     convert(comps, nc, fi->width, fi->height, (Out){1, ycc, inverted, 0, cmyk}, dst, stride);
 }
 
