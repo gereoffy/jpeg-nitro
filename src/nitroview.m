@@ -425,7 +425,8 @@ static Decoded *drawing_page(Decoded *d, int page, BufferPool *pool, size_t alig
 
 // Decode one file into a Metal buffer: nitro_load's decoders, else (interlaced PNG, CMYK JPEG,
 // GIF, BMP ...) Wuffs / TurboJPEG when built in, and ImageIO. Runs on the decoder thread.
-static Decoded *decode_file(NSString *path, BufferPool *pool, size_t align) {
+// error (optional): why it could not be decoded, if our decoders said (from strdup)
+static Decoded *decode_file(NSString *path, BufferPool *pool, size_t align, char **error) {
     double t0 = now_ms();
     size_t len = 0, cap = 0;
     int raw_orientation, raw_read;
@@ -513,7 +514,9 @@ static Decoded *decode_file(NSString *path, BufferPool *pool, size_t align) {
         if (t) return t;
     }
 #endif
-    return decode_imageio(data, d, pool, align, t1);   // anything else ImageIO can read
+    Decoded *io = decode_imageio(data, d, pool, align, t1);   // anything else ImageIO can read
+    if (!io && error && img.error) *error = strdup(img.error);
+    return io;
 }
 
 // ---------------------------------------------------------------------------
@@ -625,6 +628,7 @@ typedef struct {
 - (instancetype)initWithFiles:(NSArray<NSString *> *)files pool:(BufferPool *)pool align:(size_t)align;
 - (Decoded *)get:(NSInteger)i;               // nil if not decoded yet
 - (BOOL)failed:(NSInteger)i;                 // could not be decoded at all
+- (BOOL)failed:(NSInteger)i why:(char **)why;   // ... and *why: a copy of the decoder's reason (free it), NULL if it gave none
 - (void)focus:(NSInteger)cur direction:(int)dir;
 // New file list; the decoded image of oldIndex (if any) is kept as newIndex.
 - (void)replaceFiles:(NSArray<NSString *> *)files keep:(NSInteger)oldIndex as:(NSInteger)newIndex;
@@ -660,7 +664,7 @@ static BOOL stale_setting(Decoded *d) {
 static void *ld_decode(void *path, char **error, void *ctx) {
     Loader *l = (__bridge Loader *)ctx;
     Decoded *d;
-    @autoreleasepool { d = decode_file((__bridge NSString *)path, l->_pool, l->_align); }
+    @autoreleasepool { d = decode_file((__bridge NSString *)path, l->_pool, l->_align, error); }
     return (__bridge_retained void *)d;
 }
 static void ld_free(void *image, void *ctx) {   // main thread: buffers and textures back to the pool
@@ -715,6 +719,7 @@ static void **retained_paths(NSArray<NSString *> *files) {   // the list as the 
         for (int i = 0; i < n; i++) ld_free(dead[i], (__bridge void *)self);
 }
 - (BOOL)failed:(NSInteger)i { return nv_loader_failed(_L, (int)i, NULL) != 0; }
+- (BOOL)failed:(NSInteger)i why:(char **)why { return nv_loader_failed(_L, (int)i, why) != 0; }
 - (Decoded *)get:(NSInteger)i { return (__bridge Decoded *)nv_loader_get(_L, (int)i, NULL); }
 - (void)replaceFiles:(NSArray<NSString *> *)files keep:(NSInteger)oldIndex as:(NSInteger)newIndex {
     void **p = retained_paths(files);
@@ -770,7 +775,7 @@ static int vec_too_small(const void *image, void *ctx) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
         Decoded *n;
         @autoreleasepool {
-            n = decode_file(path, self->_pool, self->_align);
+            n = decode_file(path, self->_pool, self->_align, NULL);
 #ifdef NV_VECTOR
             if (n && n.vector && page > 0 && page < n.pages) {   // the page that was shown, from the document loaded again
                 Decoded *shown = drawing_page(n, page, self->_pool, self->_align);
@@ -1008,12 +1013,15 @@ static NSArray<NSString *> *dropped_paths(id<NSDraggingInfo> info);
 - (void)updateTitle {
     Decoded *d = [_loader get:_index];
     NSString *name = _files[_index].lastPathComponent;
+    char *why = NULL;
+    BOOL failed = !d && [_loader failed:_index why:&why];
     NSString *t = d ? [NSString stringWithFormat:@"%@  %.0f%%%@  (%ld/%lu)  %dx%d  decode %.1f ms", name,
                                                  100 * [self currentScale:d view:self.drawableSize],
                                                  _zoomed ? @"" : @" (fit)", _index + 1, _files.count, d.width,
                                                  d.height, d.decode_ms]
-                    : [NSString stringWithFormat:@"%@  (%ld/%lu)  %@", name, _index + 1, _files.count,
-                                                 [_loader failed:_index] ? @"CANNOT DECODE (unsupported or damaged)" : @"loading..."];
+                    : [NSString stringWithFormat:@"%@  (%ld/%lu)  %s%s", name, _index + 1, _files.count,
+                                                 failed ? "CANNOT DECODE: " : "loading...", failed ? (why ? why : "unsupported or damaged") : ""];
+    free(why);
     char tail[64];   // a drawing's page, background
     t = [t stringByAppendingFormat:@"%s", nv_vector_title_suffix(d.vector, d.page, d.background, tail, sizeof tail)];
     if (d.frames > 1) t = [t stringByAppendingFormat:@"  [frame %d/%d]", d.frame + 1, d.frames];
@@ -1800,7 +1808,7 @@ static int run_bench(NSArray<NSString *> *files, GPU *gpu) {
     double tr = 0, td = 0, tg = 0, t0 = now_ms();
     for (NSString *f in files) {
         @autoreleasepool {
-            Decoded *d = decode_file(f, pool, gpu.align);
+            Decoded *d = decode_file(f, pool, gpu.align, NULL);
             if (!d) { printf("FAILED %s\n", f.UTF8String); continue; }
             double g0 = now_ms();
             id<MTLCommandBuffer> cb = [gpu.queue commandBuffer];
@@ -1830,7 +1838,7 @@ static int run_selftest(NSArray<NSString *> *files, GPU *gpu) {
     int bad = 0;
     for (NSString *f in files) {
         @autoreleasepool {
-            Decoded *d = decode_file(f, pool, gpu.align);
+            Decoded *d = decode_file(f, pool, gpu.align, NULL);
             if (!d) { printf("FAILED %s\n", f.UTF8String); bad++; continue; }
             id<MTLCommandBuffer> cb = [gpu.queue commandBuffer];
             id<MTLTexture> tex = [gpu textureFor:d commandBuffer:cb];
@@ -1937,7 +1945,7 @@ static int run_zoomtest(NSArray<NSString *> *files, GPU *gpu) {
     int bad = 0;
     for (NSString *f in files) {
         @autoreleasepool {
-            Decoded *d = decode_file(f, gpu.pool, gpu.align);
+            Decoded *d = decode_file(f, gpu.pool, gpu.align, NULL);
             if (!d) continue;
             id<MTLCommandBuffer> cb = [gpu.queue commandBuffer];
             id<MTLTexture> tex = [gpu textureFor:d commandBuffer:cb];

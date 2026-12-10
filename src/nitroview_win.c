@@ -801,7 +801,8 @@ static uint8_t *decode_vector_page(NvVector *v, int page, Decoded *d, size_t *ca
 #endif
 
 // Decodes one file (nitro_load's decoders, else WIC) and hands it to the GPU. NULL: cannot be decoded.
-static Decoded *decode_file(const wchar_t *wpath) {
+// error (optional): why it could not be decoded, if our decoders said (from strdup)
+static Decoded *decode_file(const wchar_t *wpath, char **error) {
     double t0 = now_ms();
     size_t len = 0, cap = 0;
     char *path = utf8_dup(wpath);
@@ -821,6 +822,7 @@ static Decoded *decode_file(const wchar_t *wpath) {
     }
     d->read_ms = t1 - t0;
     d->orientation = 1;
+    const char *why = NULL;
 #ifdef NV_VECTOR
     NvVector *vec = nv_vector_open(path, data, len);
     free(path);
@@ -862,6 +864,7 @@ static Decoded *decode_file(const wchar_t *wpath) {
             d->damaged = img.damaged;
         } else {
             d->orientation = img.orientation;   // (a JPEG's, a camera raw's: known from the header)
+            why = img.error;
         }
     }
     if (!buf) {   // everything else, and what the own decoders could not handle (damaged, progressive ...)
@@ -870,7 +873,11 @@ static Decoded *decode_file(const wchar_t *wpath) {
         if (d->orientation == 1) d->orientation = o;
     }
     free(data);
-    if (!buf) { free(d); return NULL; }
+    if (!buf) {
+        if (error && why) *error = strdup(why);
+        free(d);
+        return NULL;
+    }
     double t2 = now_ms();
     int up = gpu_upload(d, buf);
     buf_put(buf, cap);
@@ -905,7 +912,7 @@ static int stale_vector(const Decoded *d) {   // a drawing over another backgrou
 #endif
 }
 
-static void *ld_decode(void *path, char **error, void *ctx) { return decode_file(path); }
+static void *ld_decode(void *path, char **error, void *ctx) { return decode_file(path, error); }
 static void ld_free(void *image, void *ctx) { decoded_free(image); }
 static int ld_stale(const void *image, void *ctx) { return stale_dng(image) || stale_vector(image); }
 // (the same file decoded again, another exposure or frame: the turn the user gave it on screen stays)
@@ -956,7 +963,7 @@ static Decoded *render_vector_page(NvVector *vec, int page);
 
 static DWORD WINAPI reload_run(void *arg) {
     ReloadJob *j = arg;
-    j->d = decode_file(j->path);
+    j->d = decode_file(j->path, NULL);
 #ifdef NV_VECTOR
     if (j->d && j->d->vec && j->page > 0 && j->page < nv_vector_pages(j->d->vec)) {
         Decoded *shown = render_vector_page(j->d->vec, j->page);
@@ -1104,9 +1111,13 @@ static void update_title(void) {
     if (d)
         swfmt(t, 1024, L"%ls  %.0f%%%ls  (%d/%d)  %dx%d  decode %.1f ms", name, 100 * current_scale(d),
                    V.zoomed ? L"" : L" (fit)", V.index + 1, V.nfiles, d->width, d->height, d->decode_ms);
-    else
-        swfmt(t, 1024, L"%ls  (%d/%d)  %ls", name, V.index + 1, V.nfiles,
-                   loader_failed(V.index) ? L"CANNOT DECODE (unsupported or damaged)" : L"loading...");
+    else {
+        char *why = NULL;   // (the decoder's reason, when it gave one)
+        int failed = nv_loader_failed(L, V.index, &why);
+        swfmt(t, 1024, L"%ls  (%d/%d)  %hs%hs", name, V.index + 1, V.nfiles, failed ? "CANNOT DECODE: " : "loading...",
+              failed ? (why ? why : "unsupported or damaged") : "");
+        free(why);
+    }
 #ifdef NV_VECTOR
     if (d) {   // a drawing's page, background
         char tail[64];
@@ -2195,7 +2206,7 @@ static int run_bench(FileList *fl) {
     nv_vector_set_target(4096, 4096);   // the drawings as large as a page is rendered in full, like on a 4K screen (a small page is 1024 pixels else: little to time)
 #endif
     for (int i = 0; i < fl->n; i++) {
-        Decoded *d = decode_file(fl->v[i]);
+        Decoded *d = decode_file(fl->v[i], NULL);
         if (!d) { printf("FAILED %s\n", utf8(fl->v[i])); continue; }
         double g0 = now_ms();
         texture_for(d);
@@ -2225,7 +2236,7 @@ static int run_selftest(FileList *fl) {
     int bad = 0;
     for (int i = 0; i < fl->n; i++) {
         const char *name = utf8(base_name(fl->v[i]));
-        Decoded *d = decode_file(fl->v[i]);
+        Decoded *d = decode_file(fl->v[i], NULL);
         if (!d) { printf("%-30.30s FAILED to decode\n", name); bad++; continue; }
         ID3D11ShaderResourceView *srv = texture_for(d);
         D3D11_TEXTURE2D_DESC td = {(UINT)d->width, (UINT)d->height, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0},

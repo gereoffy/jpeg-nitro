@@ -176,8 +176,11 @@ static void update_title(NitroWindow *self) {
                                 self->image->source_width, self->image->source_height,
                                 self->image->decode_ms);
     } else {
-        title = g_strdup_printf("%s  (%d/%u)  %s", name, self->index + 1, self->files->len,
-                                self->loading ? "loading..." : "CANNOT DECODE (unsupported or damaged)");
+        char *why = NULL;   // (the decoder's reason, or GTK's)
+        if (!self->loading) nitro_loader_failed(self->loader, self->index, &why);
+        title = g_strdup_printf("%s  (%d/%u)  %s%s", name, self->index + 1, self->files->len,
+                                self->loading ? "loading..." : "CANNOT DECODE: ", self->loading ? "" : why ? why : "unsupported or damaged");
+        g_free(why);
     }
 
     char tail[64];   // a drawing's page, background
