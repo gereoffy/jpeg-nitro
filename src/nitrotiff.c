@@ -75,8 +75,11 @@ int nt_read_info(const uint8_t *data, size_t len, nt_info *in) {
         if (jt.found && (jt.type == 7 || jt.type == 1) && jt.count >= 4) in->jtab_pos = jt.pos, in->jtab_len = jt.count;
         uint32_t jo = get(&t, ifd, 513, 0);
         if (comp == 6) {   // (the old way: only where JPEGInterchangeFormat points to a whole JPEG, its SOI)
-            uint32_t jl = get(&t, ifd, 514, 0);
-            if (!jo || jo + 2 > len || data[jo] != 0xFF || data[jo + 1] != 0xD8) return -1;
+            uint32_t jl = get(&t, ifd, 514, 0), so = get(&t, ifd, 273, 0);
+#define SOI_AT(o) ((o) && (uint64_t)(o) + 2 <= len && data[o] == 0xFF && data[(o) + 1] == 0xD8)
+            if (!SOI_AT(jo) && SOI_AT(so)) jo = so, jl = 0;   // (some writers: it points a few bytes in, the strip at the SOI)
+            if (!SOI_AT(jo)) return -1;
+#undef SOI_AT
             in->jif_pos = jo;
             in->jif_len = jl && jl <= len - jo ? jl : (uint32_t)(len - jo);
             in->cw = w, in->ch = h, in->across = in->down = in->nchunks = 1;
