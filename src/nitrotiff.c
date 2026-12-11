@@ -8,6 +8,7 @@
 #include "packbits.h"   // PackBits (shared with nitropsd, nitrodicom)
 #include "nitrojpeg.h"   // JPEG compression: lossy
 #include "nitrodng.h"    // JPEG compression: lossless (ndng_ljpeg_*)
+#include "nitrojpx.h"    // JPEG 2000 compression (34712: a codestream a strip / tile)
 #include "nitro_convert.h"   // nc_jpeg_to_bgra
 
 #include <pthread.h>
@@ -81,8 +82,9 @@ int nt_read_info(const uint8_t *data, size_t len, nt_info *in, int page) {
         in->alpha = es == 1 || es == 2 ? (int)es : 0;   // (0: an extra channel, not transparency)
     }
     // what is decoded
-    int ccitt = comp == 2 || comp == 3 || comp == 4, jpeg = comp == 6 || comp == 7;
+    int ccitt = comp == 2 || comp == 3 || comp == 4, jpeg = comp == 6 || comp == 7 || comp == 34712;
     if (!(comp == 1 || comp == 5 || comp == 8 || comp == 32946 || comp == 32773 || ccitt || jpeg)) return -1;
+    if (comp == 34712 && (phot == 6 || in->planar != 1)) return -1;   // (JPEG 2000: its own colours, grey or RGB)
     if (jpeg) {   // every strip / tile a JPEG (7), or one JPEG for the image (6): its own colours and sample size
         if (!(phot == 1 || phot == 2 || phot == 6) || spp > color + 1 || in->predictor != 1) return -1;   // (+ an alpha)
         if (in->planar == 2 && phot == 6) return -1;   // (Y Cb Cr in planes of their own: not seen)
@@ -640,6 +642,20 @@ static void put_samples(const nt_info *in, int plane, const uint8_t *s, int nc, 
 // 0 on success.
 static int jpeg_chunk(const uint8_t *data, const nt_info *in, const uint8_t *c, size_t n, uint8_t *dst, size_t pitch, int x0,
                       int y0, int vw, int vh, int plane, int nthreads) {
+    if (in->compression == 34712) {   // JPEG 2000: nitrojpx, its colours and alpha (over black) as it converts them
+        njpx_image im;
+        if (njpx_decode(c, n, NJPX_IMAGE | (nthreads == 1 ? NJPX_SINGLE_THREAD : 0), &im)) return -1;
+        uint8_t *bgra = (uint64_t)im.width * im.height <= (1u << 28) ? malloc((size_t)im.width * im.height * 4) : NULL;
+        int rc = bgra && !njpx_bgra(&im, bgra, (size_t)im.width * 4) ? 0 : -1;
+        for (int y = 0; !rc && y < MIN(vh, im.height); y++) {
+            uint8_t *o = dst + pitch * (size_t)(y0 + y) + (size_t)x0 * 4;
+            memcpy(o, bgra + (size_t)y * im.width * 4, (size_t)MIN(vw, im.width) * 4);
+            for (int x = 0; x < MIN(vw, im.width); x++) o[4 * x + 3] = 255;
+        }
+        free(bgra);
+        njpx_free(&im);
+        return rc;
+    }
     uint8_t *own = NULL;
     const uint8_t *tb = data + in->jtab_pos;
     size_t tl = in->jtab_len;
@@ -735,7 +751,8 @@ static void jpeg_alpha(const nt_info *in, uint8_t *dst, size_t pitch) {
 int nt_decode(const uint8_t *data, size_t len, const nt_info *in, uint8_t *bgrx, size_t pitch, int nthreads) {
     pthread_once(&g_once, init_tables);
     Tiff t = {data, len, in->le};
-    if (in->compression == 6 || in->compression == 7) {   // JPEG: each strip / tile straight into the picture, in parallel
+    if (in->compression == 6 || in->compression == 7 || in->compression == 34712) {   // JPEG (2000): each strip / tile
+                                                                                       // straight into the picture, in parallel
         int w = in->width, h = in->height;
         for (int y = 0; y < h; y++) memset(bgrx + pitch * (size_t)y, 0, (size_t)w * 4);   // (a part no JPEG covers: black)
         volatile int err = 0, *errp = &err;
@@ -753,7 +770,7 @@ int nt_decode(const uint8_t *data, size_t len, const nt_info *in, uint8_t *bgrx,
                     *errp = 1;
             });
         }
-        if (!err && in->spp > in->color) jpeg_alpha(in, bgrx, pitch);
+        if (!err && in->spp > in->color && in->compression != 34712) jpeg_alpha(in, bgrx, pitch);   // (JPEG 2000's: its own)
         return err ? -1 : 0;
     }
     int w = in->width, h = in->height, P = in->planar == 2 ? in->spp : 1, sp = P > 1 ? 1 : in->spp;

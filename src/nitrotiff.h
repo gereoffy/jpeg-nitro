@@ -8,7 +8,8 @@
 // horizontal predictor; CCITT G3 (MH, T.4 1D / 2D) and G4 (T.6) for bilevel images; JPEG (TIFF
 // Technical Note 2, compression 7: every strip / tile a JPEG, with the shared JPEGTables; the old
 // compression 6 where JPEGInterchangeFormat points to a whole JPEG): grey, RGB or YCbCr, with an alpha,
-// in planes of their own too, 8 or 12-bit (nitrojpeg) and lossless (nitrodng's decoder). An uncompressed
+// in planes of their own too, 8 or 12-bit (nitrojpeg) and lossless (nitrodng's decoder); JPEG 2000
+// (34712: a codestream a strip / tile, nitrojpx). An uncompressed
 // image said to be 16-bit whose strips hold exactly 8 bits a sample is read as 8-bit.
 // Samples: 1 / 2 / 4 / 8 / 16-bit gray (black or white is zero) and palette (up to 8 bits),
 // 8 / 16-bit RGB and CMYK (naive conversion, no profile); an alpha channel (associated or not)
