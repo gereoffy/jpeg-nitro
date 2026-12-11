@@ -406,7 +406,8 @@ static int row_2d(Bits *b, int w, const int *ref, int nr, int *cur) {
 
 // rows of one strip / tile: packed bits, prow bytes per row; align: each row's code starts on a byte
 // (-2: out of memory; done, if not NULL: the rows read whole)
-static int ccitt(const nt_info *in, const uint8_t *s, size_t sl, uint8_t *d, int w, int rows, size_t prow, int align, int *done) {
+static int ccitt(const nt_info *in, const uint8_t *s, size_t sl, uint8_t *d, int w, int rows, size_t prow, int align, int *done,
+                 int black_one) {   // black_one: a black run's pixels are 1 bits (else 0)
     uint8_t *rev = NULL;
     if (done) *done = 0;
     if (in->fillorder == 2) {
@@ -422,7 +423,6 @@ static int ccitt(const nt_info *in, const uint8_t *s, size_t sl, uint8_t *d, int
     cur = ref + w + 8;
     Bits b = {s, sl, 0};
     ref[0] = ref[1] = ref[2] = w;   // (the row above the first one: all white)
-    int black_one = in->photometric == 0;   // WhiteIsZero: a black pixel is 1
     for (int y = 0; y < rows; y++) {
         int n;
         if (align) b.pos = (b.pos + 7) & ~(size_t)7;
@@ -502,7 +502,8 @@ static int decompress(const nt_info *in, const uint8_t *s, size_t sl, uint8_t *d
     case 32773: packbits(s, sl, d, dl, 1); break;   // (damaged: the rest of the strip black)
     case 5: if (lzw(s, sl, d, dl)) return -1; break;
     case 8: case 32946: if (np_zlib_decompress(s, sl, d, dl, nthreads)) return -1; break;
-    default: return ccitt(in, s, sl, d, w, rows, rowbytes, 0, NULL);
+    default: return ccitt(in, s, sl, d, w, rows, rowbytes, 0, NULL, 1);   // (a black run: 1 bits, PhotometricInterpretation
+                                                                       //  says what they show, as libtiff and ImageIO read it)
     }
     if (in->predictor == 2) {
         int sp = in->planar == 2 ? 1 : in->spp;
@@ -831,5 +832,5 @@ int nt_ccitt_rows(const uint8_t *data, size_t len, int k, int columns, int rows,
     in.photometric = black_is_1 ? 0 : 1;   // (0: a black pixel is 1)
     in.fillorder = 1;
     // (G3's rows start with an EOL whose fill bits align it: skip_eol finds it from anywhere)
-    return ccitt(&in, data, len, dst, columns, rows, prow, byte_align && k < 0, done);
+    return ccitt(&in, data, len, dst, columns, rows, prow, byte_align && k < 0, done, black_is_1);   // (PDF: as /BlackIs1 says)
 }
