@@ -584,8 +584,11 @@ int nv_decode(uint8_t *data, size_t *len, int raw_orientation, int raw_read, con
             img->error = "WebP decode failed";
         }
     } else if (!dicom && n >= 8 && data[0] == data[1] && (data[0] == 'I' || data[0] == 'M')) {
-        nt_info ti;   // TIFF: nitrotiff (strips / tiles in parallel; uncompressed: straight from the file)
-        if (nt_read_info(data, n, &ti)) {
+        nt_info ti;   // TIFF: nitrotiff (strips / tiles in parallel; uncompressed: straight from the file); the page asked for
+        int r = nt_read_info(data, n, &ti, dec->frame);
+        img->frames = ti.pages > 1 ? ti.pages : 0;   // (also when this page is not ours: the others can be turned to)
+        img->frame = ti.page;
+        if (r) {
             img->error = "Unsupported TIFF (JPEG, YCbCr, floating point ...)";
         } else if (ti.width > mt || ti.height > mt) {
             img->error = "Unsupported TIFF (too large)";

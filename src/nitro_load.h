@@ -87,7 +87,8 @@ typedef struct {
     size_t size;                // bytes of image data in the buffer
     int mode, bands;            // the decoder (see above), the parallel pieces it worked in
     int ev3;                    // a DNG, a DICOM picture: the exposure correction it was developed with (1/3 EV)
-    int frames, frame;          // a file of several frames (DICOM): how many, the one decoded (from 0); else 0
+    int frames, frame;          // a file of several frames (DICOM) or pages (TIFF): how many, the one decoded (from 0);
+                                //   else 0. TIFF: set also when that page is not decoded (rc 1)
     int damaged;                // cut off or damaged: what could be read was decoded (JPEG 2000, JPEG XL, PCX)
     const uint8_t *icc;         // the file's ICC profile when the decoder read one (TIFF: RGB images only;
     size_t icc_len;             //   HEIC, AVIF, WebP): into the file data, valid as long as that is

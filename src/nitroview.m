@@ -182,7 +182,7 @@ enum { MODE_TURBOJPEG = -1, MODE_WUFFS = -2, MODE_IMAGEIO = -3,
        MODE_NITROTIFF = NV_MODE_NITROTIFF, MODE_NITROAVIF = NV_MODE_NITROAVIF };   // (the rest: nitro_load.h)
 static int g_nthreads = 0;   // -j
 static _Atomic int g_dng_ev3;   // DNG exposure correction in 1/3 EV (keys E / Shift+E)
-static _Atomic int g_frame;     // the frame shown of the files that have several (DICOM; keys [ / ])
+static _Atomic int g_frame;     // the frame shown of the files that have several (DICOM frames, TIFF pages; keys [ / ])
 
 static const char *mode_name(int m) {
     const char *n = nv_mode_name(m);
@@ -274,22 +274,24 @@ static id image_colorspace(NSData *data) {
     return result ?: srgb_space();
 }
 
-// Apple ImageIO: interlaced PNG (unless Wuffs), other HEICs, JPEG-compressed TIFF, other WebPs, GIF,
+// Apple ImageIO: interlaced PNG (unless Wuffs), other HEICs, TIFF pages nitrotiff does not read, other WebPs, GIF,
 // BMP, other PSDs (composite), and JPEGs nothing else could decode. Huge images are downscaled to MAX_TEX.
+// A file of several pages (d.frames): the page d.frame.
 static Decoded *decode_imageio(NSData *data, Decoded *d, BufferPool *pool, size_t align, double t1) {
     CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
     if (!src || CGImageSourceGetCount(src) < 1) { if (src) CFRelease(src); return nil; }
-    NSDictionary *p = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, 0, NULL));
+    size_t at = d.frames > 1 && (size_t)d.frame < CGImageSourceGetCount(src) ? (size_t)d.frame : 0;
+    NSDictionary *p = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, at, NULL));
     long pw = [p[(id)kCGImagePropertyPixelWidth] longValue], ph = [p[(id)kCGImagePropertyPixelHeight] longValue];
     CGImageRef img;
     if (pw > MAX_TEX || ph > MAX_TEX) {
         NSDictionary *o = @{(id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
                             (id)kCGImageSourceThumbnailMaxPixelSize: @(MAX_TEX),
                             (id)kCGImageSourceShouldCacheImmediately: @YES};
-        img = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)o);
+        img = CGImageSourceCreateThumbnailAtIndex(src, at, (__bridge CFDictionaryRef)o);
     } else {
         NSDictionary *o = @{(id)kCGImageSourceShouldCacheImmediately: @YES};
-        img = CGImageSourceCreateImageAtIndex(src, 0, (__bridge CFDictionaryRef)o);
+        img = CGImageSourceCreateImageAtIndex(src, at, (__bridge CFDictionaryRef)o);
     }
     d.orientation = imageio_orientation(src);
     CFRelease(src);
@@ -492,6 +494,8 @@ static Decoded *decode_file(NSString *path, BufferPool *pool, size_t align, char
     [bufs putAll];
     if (rc < 0) return nil;
     d.orientation = img.orientation;      // (a JPEG's, a camera raw's: known from the header)
+    d.frames = img.frames;                // (a TIFF page nitrotiff does not read: ImageIO's, the same page)
+    d.frame = img.frame;
     d.colorSpace = image_colorspace(data);   // tags the display layer (ICC profile or sRGB)
 #ifdef NV_WUFFS
     int w, h;   // an interlaced PNG: Wuffs

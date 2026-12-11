@@ -22,6 +22,7 @@
 #include <stdint.h>
 
 typedef struct {
+    int pages, page;     // the file's pages, the one read (from 0)
     int width, height;
     int orientation;     // EXIF-style 1..8
     const uint8_t *icc;  // its ICC profile (InterColorProfile) in the file, or NULL
@@ -38,8 +39,10 @@ typedef struct {
     uint32_t jif_pos, jif_len;     // compression 6: the whole JPEG (JPEGInterchangeFormat)
 } nt_info;
 
-// Parses the TIFF structure. Returns 0 if nitrotiff can decode the image.
-int nt_read_info(const uint8_t *data, size_t len, nt_info *info);
+// Parses the TIFF structure of page `page` (from 0; a reduced-resolution image in the chain, a preview, is not a
+// page; past the last: the last). info->pages, info->page: how many there are, the one read (set also when this
+// one cannot be decoded). Returns 0 if nitrotiff can decode the image.
+int nt_read_info(const uint8_t *data, size_t len, nt_info *info, int page);
 
 // Decodes it into B G R X pixels (width x height, pitch bytes per row; transparent areas black).
 // nthreads 1: on the calling thread, else in parallel. Returns 0 on success.

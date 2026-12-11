@@ -686,7 +686,7 @@ static void gpu_finish(void) {
 
 static int g_nthreads = 0;   // -j
 static volatile LONG g_dng_ev3;   // DNG exposure correction in 1/3 EV (keys E / Shift+E)
-static volatile LONG g_frame;     // the frame shown of the files that have several (DICOM; keys [ / ])
+static volatile LONG g_frame;     // the frame shown of the files that have several (DICOM frames, TIFF pages; keys [ / ])
 
 static IWICImagingFactory *wic_factory(void) {   // one per thread (COM apartment)
     static __thread IWICImagingFactory *f;

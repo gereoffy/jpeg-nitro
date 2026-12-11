@@ -23,15 +23,30 @@ static uint32_t get(const Tiff *t, uint32_t ifd, unsigned want, uint32_t def) { 
     return first(t, tag(t, ifd, want), def);
 }
 
-int nt_read_info(const uint8_t *data, size_t len, nt_info *in) {
+int nt_read_info(const uint8_t *data, size_t len, nt_info *in, int page) {
     memset(in, 0, sizeof *in);
     if (len < 16 || !(data[0] == data[1] && (data[0] == 'I' || data[0] == 'M'))) return -1;
     Tiff t = {data, len, data[0] == 'I'};
     if (t16(&t, 2) != 42) return -1;
     uint32_t ifd = t32(&t, 4);
     if (!ifd || ifd + 2 > len || tag(&t, ifd, 50706).found) return -1;   // (a DNG: nitrodng's)
-    for (int k = 0; k < 8 && ifd && ifd + 2 <= len && (get(&t, ifd, 254, 0) & 1); k++) ifd = tiff_next_ifd(&t, ifd);   // (a preview first)
-    if (!ifd || ifd + 2 > len) return -1;
+    // the pages: the directories of the chain that are not a reduced-resolution image (a preview); the last one
+    // when there are fewer. A chain that comes back to a directory or runs out of the file ends there.
+    uint32_t seen[4096], want = 0;
+    int n = 0, ns = 0;
+    for (uint32_t d = ifd; d && d + 2 <= len && ns < 4096; d = tiff_next_ifd(&t, d)) {
+        int again = 0;
+        for (int k = 0; k < ns && !again; k++) again = seen[k] == d;
+        if (again) break;
+        seen[ns++] = d;
+        if (get(&t, d, 254, 0) & 1) continue;
+        if (!n || n <= page) want = d;
+        n++;
+    }
+    if (!want) return -1;
+    ifd = want;
+    in->pages = n;
+    in->page = page <= 0 ? 0 : page < n ? page : n - 1;
     int w = (int)get(&t, ifd, 256, 0), h = (int)get(&t, ifd, 257, 0);
     if (w <= 0 || h <= 0 || w > 1 << 20 || h > 1 << 20) return -1;
     in->width = w;

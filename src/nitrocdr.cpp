@@ -271,7 +271,7 @@ std::shared_ptr<Image> picture(const unsigned char *b, size_t n, int depth) {   
     if (!img->s) img->meta = nitrometa_load(b, n);
     if (!img->s && !img->meta) img->s = plutovg_surface_load_from_image_data(b, (int)n);
     nt_info ti;   // (a TIFF: Visio's pictures of the 2000s)
-    if (!img->s && !img->meta && n >= 8 && (!memcmp(b, "II*", 4) || !memcmp(b, "MM\0*", 4)) && !nt_read_info(b, n, &ti) && ti.width > 0 &&
+    if (!img->s && !img->meta && n >= 8 && (!memcmp(b, "II*", 4) || !memcmp(b, "MM\0*", 4)) && !nt_read_info(b, n, &ti, 0) && ti.width > 0 &&
         ti.height > 0 && (uint64_t)ti.width * ti.height <= (64u << 20)) {
         img->s = plutovg_surface_create(ti.width, ti.height);
         unsigned char *d = img->s ? plutovg_surface_get_data(img->s) : nullptr;
