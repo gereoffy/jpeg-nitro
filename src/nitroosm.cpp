@@ -570,10 +570,11 @@ std::vector<std::vector<LatLon>> runs(const Doc &d, const std::vector<int64_t> &
 // ---- the names ----
 
 // The names' size (the font size, in metres): a street's follows the width its class is drawn at (OSM Carto's zoom 17
-// width), so a name fits its street - a main road's larger than a side street's, a footway's the least; the places'
-// names 1.2 and 1.5 times a residential street's. Readable when zoomed in, not at 100 %.
+// width), so a name fits its street - a main road's larger than a side street's, a path's the least; the places' and
+// the areas' names so many times a residential street's (placeKind; squares 1.2, parks 2, waters 1.5). Readable when
+// zoomed in, not necessarily at 100 %.
 constexpr float kLabelOfWidth = 2.0f / 3;   // (of the street's whole drawn width: the user's, after trying 0.45)
-constexpr float kLabelMinM = 2.0f;       // (a path's: its line is a metre wide)
+constexpr float kLabelMinM = 4.0f;       // (a path's - its line is a metre wide - readable among a park's paths: the user's)
 constexpr float kResidentialPx = 12;     // (a residential street's zoom 17 width)
 constexpr size_t kMaxGlyphs = 100000;    // (all the names' glyphs at most: the more important first; a huge map's rest left out)
 
@@ -947,12 +948,14 @@ static void placeLabels(nitroosm &o, const Doc &d) {
         Pt at;
         std::string name;
         float size;
+        uint32_t text;   // (grey for a town's, a district's ...: not taken for a street's name; a square's dark)
     };
+    auto placeText = [](const Tags &t) { return t.is("place", "square") ? 0xff222222u : 0xff777777u; };
     std::vector<Place> places;
     for (const auto &n : d.nodeTags) {
         float size;
         auto it = d.nodes.find(n.first);
-        if (it != d.nodes.end() && placeKind(n.second, &size)) places.push_back({project(it->second.lat, it->second.lon, o.frame), n.second.get("name"), size});
+        if (it != d.nodes.end() && placeKind(n.second, &size)) places.push_back({project(it->second.lat, it->second.lon, o.frame), n.second.get("name"), size, placeText(n.second)});
     }
     auto boxMiddle = [&](const std::vector<int64_t> &nds, Pt &c) {
         double x0 = 1e30, y0 = 1e30, x1 = -1e30, y1 = -1e30;
@@ -968,7 +971,7 @@ static void placeLabels(nitroosm &o, const Doc &d) {
     for (const Way &w : d.ways) {
         float size;
         Pt c;
-        if (placeKind(w.tags, &size) && boxMiddle(w.nds, c)) places.push_back({c, w.tags.get("name"), size});
+        if (placeKind(w.tags, &size) && boxMiddle(w.nds, c)) places.push_back({c, w.tags.get("name"), size, placeText(w.tags)});
     }
     // (a relation's: at its label node, else its admin centre, else the middle of its ways if all are in the file -
     // not of a few of a district's ways an export happened to hold)
@@ -981,7 +984,7 @@ static void placeLabels(nitroosm &o, const Doc &d) {
             for (const Member &m : r.members)
                 if (!mark && m.type == 'n' && m.role == role && d.nodes.count(m.ref)) mark = &d.nodes.at(m.ref);
         if (mark) {
-            places.push_back({project(mark->lat, mark->lon, o.frame), r.tags.get("name"), size});
+            places.push_back({project(mark->lat, mark->lon, o.frame), r.tags.get("name"), size, placeText(r.tags)});
             continue;
         }
         std::vector<int64_t> nds;
@@ -992,7 +995,7 @@ static void placeLabels(nitroosm &o, const Doc &d) {
                 nds.insert(nds.end(), v.begin(), v.end());
             } else if (m.type == 'w')
                 all = false;
-        if (all && boxMiddle(nds, c)) places.push_back({c, r.tags.get("name"), size});
+        if (all && boxMiddle(nds, c)) places.push_back({c, r.tags.get("name"), size, placeText(r.tags)});
     }
     std::stable_sort(places.begin(), places.end(), [](const Place &a, const Place &b) { return a.size > b.size; });
     size_t glyphs = 0;
@@ -1004,7 +1007,7 @@ static void placeLabels(nitroosm &o, const Doc &d) {
         if (!shape(p.name, p.size, sh)) continue;
         Label l;
         l.size = p.size;
-        l.text = 0xff222222;
+        l.text = p.text;
         float x = (float)(p.at.x - sh.length / 2), y = (float)(p.at.y + 0.35f * p.size);
         for (size_t i = 0; i < sh.cps.size(); i++) {
             l.glyphs.push_back({sh.faces[i], sh.cps[i], x, y, 0, p.size});
@@ -1024,7 +1027,7 @@ static void placeLabels(nitroosm &o, const Doc &d) {
     });
     for (const AreaName &a : o.areaNames) {
         if (glyphs >= kMaxGlyphs) break;
-        float size = (a.kind == kNameWater ? 1.5f : 1.2f) * base;
+        float size = (a.kind == kNameWater ? 1.5f : a.kind == kNamePark ? 2.0f : 1.2f) * base;   // (a park's large enough to read: the user's)
         Pt at;
         double room;
         Shaped sh;
