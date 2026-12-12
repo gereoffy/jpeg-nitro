@@ -1208,6 +1208,7 @@ struct nitroosm {
     std::vector<Label> labels;     // (placed at load: drawn over the items when large enough to read)
     std::vector<AreaName> areaNames;   // (while loading: the named areas, for placeLabels)
     size_t maxGlyphs = 100000;     // (glyphBudget of the file)
+    float labelScale = 1;          // (every name's size times this: a large page's, readable at 800 %)
 };
 
 // metres on the ground per zoom 17 pixel: Web Mercator's zoom 17 pixel, times the page's k
@@ -1421,6 +1422,15 @@ struct Polyline {
         double t = s[i] > s[i - 1] ? (d - s[i - 1]) / (s[i] - s[i - 1]) : 0;
         return {p[i - 1].x + t * (p[i].x - p[i - 1].x), p[i - 1].y + t * (p[i].y - p[i - 1].y)};
     }
+    // how far its points between d0 and d1 stray from the straight line between at(d0) and at(d1)
+    double offChord(double d0, double d1) const {
+        Pt a = at(d0), b = at(d1);
+        double len = std::hypot(b.x - a.x, b.y - a.y), far = 0;
+        if (len <= 0) return 1e300;
+        for (size_t i = 0; i < p.size(); i++)
+            if (s[i] > d0 && s[i] < d1) far = std::max(far, std::fabs((b.x - a.x) * (p[i].y - a.y) - (b.y - a.y) * (p[i].x - a.x)) / len);
+        return far;
+    }
 };
 
 // The boxes of the glyphs placed so far, in a grid: a new name may not overlap them.
@@ -1566,7 +1576,12 @@ static void placeLabels(nitroosm &o, const Doc &d) {
     // is never drawn: not placed either, as on a huge page with no <bounds> a long road would carry thousands)
     const double maxScale = 32.0 * 8192 / std::max(o.w, o.h);
     auto readable = [&](float size) { return size * maxScale >= 4; };
-    const float base = kLabelOfWidth * kResidentialPx * z17(o);   // (a residential street's names)
+    // (the user's rule for large pages: at 1600 % of the viewers' full page - its long side 1024 .. 4096 pixels,
+    // nv_vector_page_size - the smallest names, a path's, are 10 pixels at least; if not, every name grows by one factor;
+    // at 800 % they came out twice too large)
+    const double side = std::max(o.w, o.h), full = side < 1024 ? 1024 / side : side > 4096 ? 4096 / side : 1;
+    o.labelScale = (float)std::max(1.0, 10 / (16 * full * kLabelMinM));
+    const float base = kLabelOfWidth * kResidentialPx * z17(o) * o.labelScale;   // (a residential street's names)
     if (!readable(1.5f * base)) return;   // (the largest: a suburb's, a main road's)
     std::lock_guard<std::mutex> lock(nf_lock());
     Occupied occ(4 * base);
@@ -1693,7 +1708,7 @@ static void placeLabels(nitroosm &o, const Doc &d) {
     std::vector<Chain> chains;
     for (auto &st : streets) {
         const Style *s = st.first.second;
-        float size = std::max(kLabelMinM, kLabelOfWidth * s->width * z17(o));
+        float size = std::max(kLabelMinM, kLabelOfWidth * s->width * z17(o)) * o.labelScale;
         if (!readable(size)) continue;
         std::vector<std::vector<int64_t>> closed, open;
         joinChains(st.second, closed, open);
@@ -1735,12 +1750,24 @@ static void placeLabels(nitroosm &o, const Doc &d) {
             double pos = 0;
             float prev = 0;
             bool ok = true;
+            // (a street straying less than a quarter of the letters' size from straight under the name: the name laid
+            // straight, all its glyphs on one line; else glyph by glyph along the street, which with large letters
+            // tilted them at every little kink)
+            const bool straight = c.line.offChord(s0, s1) <= 0.25 * size;
+            const Pt from = c.line.at(back ? s1 : s0), to = c.line.at(back ? s0 : s1);
+            const float line = (float)std::atan2(to.y - from.y, to.x - from.x);
             for (size_t i = 0; i < sh.cps.size() && ok; i++) {
-                double a0 = back ? s1 - pos : s0 + pos, a1 = back ? s1 - pos - sh.adv[i] : s0 + pos + sh.adv[i];
-                Pt p = c.line.at(a0), q = c.line.at(a1);
-                float ang = (float)std::atan2(q.y - p.y, q.x - p.x);
-                if (sh.adv[i] <= 0) ang = prev;
-                if (i && std::fabs(std::remainder(ang - prev, 2 * M_PI)) > M_PI / 6) ok = false;   // (too sharp a bend)
+                Pt p;
+                float ang;
+                if (straight) p = {from.x + pos * cos(line), from.y + pos * sin(line)}, ang = line;
+                else {
+                    double a0 = back ? s1 - pos : s0 + pos, a1 = back ? s1 - pos - sh.adv[i] : s0 + pos + sh.adv[i];
+                    Pt q = c.line.at(a1);
+                    p = c.line.at(a0);
+                    ang = (float)std::atan2(q.y - p.y, q.x - p.x);
+                    if (sh.adv[i] <= 0) ang = prev;
+                    if (i && std::fabs(std::remainder(ang - prev, 2 * M_PI)) > M_PI / 6) ok = false;   // (too sharp a bend)
+                }
                 prev = ang;
                 // (the baseline a third of the size below the street's middle line: the letters centred on it)
                 float ox = -0.35f * size * sinf(ang), oy = 0.35f * size * cosf(ang);
