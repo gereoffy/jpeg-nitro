@@ -34,6 +34,11 @@ cloud, actor and document shapes, the default stylesheet, and the routing of the
 (ported from mxEdgeStyle, mxPerimeter and mxGraphView). Copyright (c) JGraph Ltd, licensed under
 the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0).
 
+The OpenStreetMap reader in src/nitroosm.cpp draws its maps in the style of OpenStreetMap Carto
+(https://github.com/openstreetmap-carto/openstreetmap-carto): its colours, line widths and drawing
+order. OpenStreetMap Carto is released under the CC0 Public Domain Dedication, version 1.0, which
+covers its cartographic design.
+
 ---
 
 The optional dependencies are not in this repository: scripts/get-deps.sh downloads them, and

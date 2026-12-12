@@ -41,6 +41,7 @@
     <mediatype>application/vnd.ms-visio.template.main+xml</mediatype>
     <mediatype>application/vnd.ms-visio.template.macroEnabled.main+xml</mediatype>
     <mediatype>application/vnd.jgraph.mxfile</mediatype>
+    <mediatype>application/vnd.openstreetmap.data+xml</mediatype>
   </provides>
   <content_rating type="oars-1.1"/>
 </component>

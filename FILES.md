@@ -21,6 +21,7 @@
 - `nitrometa.cpp/.h`: WMF / EMF, our own reader (also the pictures inside Visio and CorelDRAW files), drawn with plutovg
 - `nitrocdr.cpp/.h`: CorelDRAW with libcdr and Visio with libvisio (one painter for librevenge's drawing interface), drawn with plutovg; the pictures inside through nitrometa, nitrotiff and nitrodxf (an embedded DWG)
 - `nitrodio.cpp/.h`: draw.io, our own reader (libxml2, zlib), drawn with plutovg
+- `nitroosm.cpp/.h`: OpenStreetMap XML (.osm), our own reader (libxml2), drawn with plutovg in OpenStreetMap Carto's colours
 - `nitropdf.cpp/.h`: PDF over pdfparse3, our own renderer, drawn with plutovg
 - `nitroai.cpp/.h`: Adobe Illustrator 1–8 documents (PostScript, also as EPS), read into a PDF page for nitropdf
 - `nitrojbig2.c/.h`: JBIG2 decoder for nitropdf's scanned pages, written from the ITU-T T.88 standard
@@ -48,7 +49,7 @@
 - `src/nitro_prefetch.c/.h`: the viewers' shared prefetching loader
 - `src/nitro_view.h`: the viewers' shared zoom arithmetic, a drawing's sharp detail rules and window title
 - `src/nitro_help.h`: the help text of the macOS, Windows and SDL viewers (`-h`), with what differs between them
-- `src/nitro_vector.c/.h` (in libnitrovec.a, with the readers below): the viewers' vector drawings (SVG, DXF / DWG, WMF / EMF, CorelDRAW, Visio, draw.io behind one interface: loading, pages, rendering in parallel bands, the thread limit, the background setting; what the four viewers do alike: a page rendered in full for the target size, the part rendered sharp when zoomed in, the window title's tail)
+- `src/nitro_vector.c/.h` (in libnitrovec.a, with the readers below): the viewers' vector drawings (SVG, DXF / DWG, WMF / EMF, CorelDRAW, Visio, draw.io, OpenStreetMap behind one interface: loading, pages, rendering in parallel bands, the thread limit, the background setting; what the four viewers do alike: a page rendered in full for the target size, the part rendered sharp when zoomed in, the window title's tail)
 - `src/nitro_draw.h`: what the display-list renderers share (the backgrounds, a render's canvas over the caller's buffer, the cancel callback, an item's box against the view and plutovg's fixed point, the boxes of paths and turned rectangles, the union of boxes a page's area is made of)
 - `src/nitro_font.cpp/.h`: the vector renderers' fonts, one index of the installed font files and their faces for nitrosvg (lunasvg asks it for every font), nitrodxf, nitrometa, nitrocdr and nitrodio, and the lock they draw under
 

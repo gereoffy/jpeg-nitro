@@ -53,6 +53,7 @@
                 <string>com.microsoft.visio.drawing</string>
                 <string>com.microsoft.visio.drawing-xml</string>
                 <string>com.jgraph.drawio</string>
+                <string>org.openstreetmap.osm</string>
                 <string>com.lizardtech.djvu</string>
             </array>
         </dict>
@@ -115,6 +116,16 @@
             <key>UTTypeTagSpecification</key>
             <dict>
                 <key>public.filename-extension</key> <array><string>drawio</string><string>dio</string></array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key>     <string>org.openstreetmap.osm</string>
+            <key>UTTypeDescription</key>    <string>OpenStreetMap data</string>
+            <key>UTTypeConformsTo</key>     <array><string>public.xml</string><string>public.data</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key> <array><string>osm</string></array>
+                <key>public.mime-type</key> <array><string>application/vnd.openstreetmap.data+xml</string></array>
             </dict>
         </dict>
         <dict>

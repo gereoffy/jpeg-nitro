@@ -19,7 +19,7 @@ optional dependencies below add formats.
 
 `scripts/get-deps.sh` downloads and builds them into `third_party/` (about a minute; nothing is
 installed system-wide). The Makefile uses what it finds there: the vector drawings (SVG, DXF / DWG, WMF / EMF,
-CorelDRAW, Visio, draw.io: all of them once all their libraries are present) and AVIF are built in automatically.
+CorelDRAW, Visio, draw.io, OpenStreetMap: all of them once all their libraries are present) and AVIF are built in automatically.
 
 | dependency | for | option |
 |---|---|---|
@@ -75,7 +75,7 @@ Options on the make command line (the defaults depend on what `scripts/get-deps.
 | `TURBOJPEG=1` | the JPEGs nitrojpeg does not decode (damaged or cut-off, CMYK, arithmetic coding) go to libjpeg-turbo before ImageIO: about 2× faster on them, 1.2 MB more; `--selftest` needs it |
 | `WUFFS=1` | interlaced PNGs through Wuffs before ImageIO |
 | `DAV1D=0` | AVIF through ImageIO instead of nitroavif + dav1d |
-| `NITROVEC=0` | without the vector drawings (SVG, DXF / DWG, WMF / EMF, CorelDRAW, Visio, draw.io): libnitrovec.a holds nothing, the viewers show bitmaps only |
+| `NITROVEC=0` | without the vector drawings (SVG, DXF / DWG, WMF / EMF, CorelDRAW, Visio, draw.io, OpenStreetMap): libnitrovec.a holds nothing, the viewers show bitmaps only |
 | `MIMALLOC=0` | the vector drawings' code with the system malloc instead of mimalloc |
 | `NITROHEVC=1` | HEIC with our own HEVC decoder, nitrohevc, instead of the system's (off by default, see [HEIC](README.md#heic)) |
 | `MAC_ARCHS=x86_64` | `make app` for one architecture only |
@@ -168,7 +168,7 @@ plus `third_party/dav1d/lib/libdav1d.a` when the library was built with dav1d; o
 **The vector drawings** are a second library, `build/libnitrovec.a` (built with the viewers; per
 target as `libnitro.a`): `nitro_vector`, the viewers' interface in `src/nitro_vector.h`, over the
 readers (SVG with lunasvg, DXF / DWG, WMF / EMF, CorelDRAW and Visio with libcdr / libvisio,
-draw.io) and the libraries they are built on, each compiled from its checkout under `third_party/`
+draw.io, OpenStreetMap) and the libraries they are built on, each compiled from its checkout under `third_party/`
 into its own object directory (`build/vec/`) and all archived together: one library to link
 (`make NITROVEC=0` leaves all of it out). `nv_vector_open()` loads a file by
 its extension, `nv_vector_pages()` and `nv_vector_size()` say what is in it, `nv_vector_page_size()`
