@@ -572,7 +572,7 @@ std::vector<std::vector<LatLon>> runs(const Doc &d, const std::vector<int64_t> &
 // The names' size (the font size, in metres): a street's follows the width its class is drawn at (OSM Carto's zoom 17
 // width), so a name fits its street - a main road's larger than a side street's, a footway's the least; the places'
 // names 1.2 and 1.5 times a residential street's. Readable when zoomed in, not at 100 %.
-constexpr float kLabelOfWidth = 0.45f;   // (of the street's whole drawn width)
+constexpr float kLabelOfWidth = 2.0f / 3;   // (of the street's whole drawn width: the user's, after trying 0.45)
 constexpr float kLabelMinM = 2.0f;       // (a path's: its line is a metre wide)
 constexpr float kResidentialPx = 12;     // (a residential street's zoom 17 width)
 constexpr size_t kMaxGlyphs = 100000;    // (all the names' glyphs at most: the more important first; a huge map's rest left out)
