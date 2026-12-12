@@ -26,7 +26,7 @@
 const char *const nv_vector_exts[] = {
 #ifdef NV_VECTOR   // (the library built with the readers: NITROVEC = 1)
     "svg", "svgz", "dxf", "dwg", "wmf", "emf", "wmz", "emz", "cdr", "cmx", "vsd", "vsdx", "vsdm", "vdx", "vst", "vstx", "vstm", "vtx", "vss", "vssx", "vssm", "vsx",
-    "drawio", "dio", "osm", "osm.gz", "pdf", "ai", "ttf", "otf", "ttc", "otc", "woff", "woff2", "eot", "pfb", "pfa", "djvu", "djv",
+    "drawio", "dio", "osm", "osm.gz", "osm.pbf", "pdf", "ai", "ttf", "otf", "ttc", "otc", "woff", "woff2", "eot", "pfb", "pfa", "djvu", "djv",
 #endif
     NULL};
 
@@ -173,6 +173,10 @@ static int osm_gzip(const char *name, const uint8_t *p, size_t len) {
     inflateEnd(&z);
     return osm_text(head, n);
 }
+// OpenStreetMap's binary format (.osm.pbf): its first BlobHeader, of type OSMHeader
+static int osm_pbf(const uint8_t *p, size_t len) {
+    return len >= 15 && !p[0] && !p[1] && p[4] == 0x0a && p[5] == 9 && !memcmp(p + 6, "OSMHeader", 9);
+}
 static unsigned u16le(const uint8_t *p) { return p[0] | p[1] << 8; }
 static int metafile(const uint8_t *p, size_t len) {   // EMF: its header record; WMF: the placeable or the plain header
     if (len >= 44 && !memcmp(p, "\1\0\0\0", 4) && !memcmp(p + 40, " EMF", 4)) return 1;
@@ -267,7 +271,7 @@ NvVector *nv_vector_open(const char *name, const void *data, size_t len) {
         v->mode = NV_MODE_DRAWIO;
     }
     static const char *const osm_exts[] = {"osm", NULL};   // (before SVG too)
-    if (!v->doc && (osm_gz || nv_has_ext(name, osm_exts) || osm_text(p, len)) && (v->doc = nitroosm_load(data, len))) {
+    if (!v->doc && (osm_gz || osm_pbf(p, len) || nv_has_ext(name, osm_exts) || osm_text(p, len)) && (v->doc = nitroosm_load(data, len))) {
         nitroosm_set_background(v->doc, v->background);
         v->render = osm_render;
         v->size = osm_size;

@@ -10,6 +10,7 @@
 #include <libxml/parser.h>
 #include <plutovg.h>
 #include <zlib.h>
+#include <zstd.h>
 
 #include <algorithm>
 #include <climits>
@@ -113,6 +114,9 @@ public:
     size_t size() const { return used + hasFreeId; }
 };
 
+struct Doc;
+void addBounds(Doc &doc, double s, double w, double n, double e);
+
 struct Doc {
     IdTable<LatLon> nodes;
     std::unordered_map<int64_t, Tags> nodeTags;   // (the tagged nodes)
@@ -125,6 +129,18 @@ struct Doc {
 };
 
 // ---- reading: libxml2's SAX2 callbacks over the file in pieces (no tree: a 1 GB export's tree took 17 GB) ----
+
+// a <bounds> (or a PBF header's bbox) added to the page: their union
+void addBounds(Doc &doc, double s, double w, double n, double e) {
+    if (!(s < n && w < e)) return;   // (empty, or across the date line: not a page)
+    s = std::max(s, -90.0), n = std::min(n, 90.0), w = std::max(w, -180.0), e = std::min(e, 180.0);
+    if (!doc.hasBounds) doc.minlat = s, doc.minlon = w, doc.maxlat = n, doc.maxlon = e;
+    else {
+        doc.minlat = std::min(doc.minlat, s), doc.minlon = std::min(doc.minlon, w);
+        doc.maxlat = std::max(doc.maxlat, n), doc.maxlon = std::max(doc.maxlon, e);
+    }
+    doc.hasBounds = true;
+}
 
 // the attributes the reader uses and the elements it reads, by name; libxml2 gives every name from its dictionary, where
 // these are looked up once: compared by pointer
@@ -218,15 +234,7 @@ struct Reader {
         top = kOther;
         if (n == names[nBounds]) {
             double s, w, nn, e;
-            if (!a.number(nMinlat, s) || !a.number(nMinlon, w) || !a.number(nMaxlat, nn) || !a.number(nMaxlon, e)) return;
-            if (!(s < nn && w < e)) return;   // (empty, or across the date line: not a page)
-            s = std::max(s, -90.0), nn = std::min(nn, 90.0), w = std::max(w, -180.0), e = std::min(e, 180.0);
-            if (!doc.hasBounds) doc.minlat = s, doc.minlon = w, doc.maxlat = nn, doc.maxlon = e;
-            else {
-                doc.minlat = std::min(doc.minlat, s), doc.minlon = std::min(doc.minlon, w);
-                doc.maxlat = std::max(doc.maxlat, nn), doc.maxlon = std::max(doc.maxlon, e);
-            }
-            doc.hasBounds = true;
+            if (a.number(nMinlat, s) && a.number(nMinlon, w) && a.number(nMaxlat, nn) && a.number(nMaxlon, e)) addBounds(doc, s, w, nn, e);
             return;
         }
         if (a.gone() || !a.id(nId, id)) return;
@@ -366,12 +374,327 @@ int gzFeed(void *ctx, char *buf, int len) {
     return n;
 }
 
-// The elements of an <osm> document, or of one gzip'd. false: not one (its root is not <osm>). Read in libxml2's
+// ---- reading OpenStreetMap's binary format (.osm.pbf): its blocks one after another into the same tables ----
+
+// protobuf: a message's fields one by one
+struct Pb {
+    const uint8_t *p, *end;
+    bool ok = true;
+    Pb(const uint8_t *b, const uint8_t *e) : p(b), end(e) {}
+    uint64_t varint() {
+        uint64_t v = 0;
+        for (int s = 0; s < 64; s += 7) {
+            if (p >= end) return ok = false, 0;
+            uint8_t b = *p++;
+            v |= (uint64_t)(b & 0x7f) << s;
+            if (!(b & 0x80)) return v;
+        }
+        return ok = false, 0;
+    }
+    bool next(int &field, int &wire) {   // (the next field's number and wire type; false at the end or on damage)
+        if (!ok || p >= end) return false;
+        uint64_t k = varint();
+        field = (int)(k >> 3), wire = (int)(k & 7);
+        return ok && field > 0;
+    }
+    Pb bytes() {   // (a length-delimited field)
+        uint64_t n = varint();
+        if (!ok || n > (uint64_t)(end - p)) return ok = false, Pb(p, p);
+        Pb r(p, p + n);
+        p += n;
+        return r;
+    }
+    std::string str() {
+        Pb b = bytes();
+        return std::string((const char *)b.p, (size_t)(b.end - b.p));
+    }
+    void skip(int wire) {
+        if (wire == 0) varint();
+        else if (wire == 2) bytes();
+        else if ((wire == 1 || wire == 5) && end - p >= (wire == 1 ? 8 : 4)) p += wire == 1 ? 8 : 4;
+        else ok = false;
+    }
+    void numbers(int wire, std::vector<uint64_t> &out) {   // (a repeated number: packed, or one value)
+        if (wire == 0) out.push_back(varint());
+        else if (wire != 2) skip(wire);
+        else {
+            Pb q = bytes();
+            while (q.ok && q.p < q.end) out.push_back(q.varint());
+            ok = ok && q.ok;
+        }
+    }
+};
+int64_t unzigzag(uint64_t v) { return (int64_t)(v >> 1) ^ -(int64_t)(v & 1); }
+// a delta added to a running id or coordinate: wrapping, not overflowing, in a damaged file
+inline void addDelta(int64_t &sum, uint64_t zigzagged) { sum = (int64_t)((uint64_t)sum + (uint64_t)unzigzag(zigzagged)); }
+
+bool isPbf(const char *data, size_t len) {   // (a BlobHeader first, of type OSMHeader)
+    const uint8_t *p = (const uint8_t *)data;
+    return len >= 15 && !p[0] && !p[1] && p[4] == 0x0a && p[5] == 9 && !memcmp(p + 6, "OSMHeader", 9);
+}
+
+// A block's coordinates (nanodegrees: offset + granularity * value) and strings.
+struct PbfBlock {
+    std::vector<std::pair<const char *, size_t>> strings;
+    int64_t granularity = 100, latOffset = 0, lonOffset = 0;
+    std::vector<uint64_t> a, b, c, d, e;   // (the packed arrays of an element, kept between elements)
+    // degrees: the one division gives the double strtod gives for the XML's 7 decimals (a PBF draws as its XML)
+    bool latLon(int64_t lat, int64_t lon, LatLon &p) const {
+        int64_t y, x;
+        if (__builtin_mul_overflow(granularity, lat, &y) || __builtin_add_overflow(y, latOffset, &y) ||
+            __builtin_mul_overflow(granularity, lon, &x) || __builtin_add_overflow(x, lonOffset, &x))
+            return false;
+        p = {(double)y / 1e9, (double)x / 1e9};
+        return fabs(p.lat) <= 90 && fabs(p.lon) <= 180;
+    }
+    std::string string(uint64_t i) const { return i < strings.size() ? std::string(strings[i].first, strings[i].second) : std::string(); }
+    void tags(const std::vector<uint64_t> &keys, const std::vector<uint64_t> &vals, Tags &t) const {
+        t.kv.clear();
+        for (size_t i = 0; i < keys.size() && i < vals.size(); i++) t.kv.emplace_back(string(keys[i]), string(vals[i]));
+    }
+};
+bool visibleIn(Pb info) {   // (an Info's visible: false only in a history file's deleted versions)
+    int f, w;
+    bool v = true;
+    while (info.next(f, w))
+        if (f == 6 && w == 0) v = info.varint() != 0;
+        else info.skip(w);
+    return v;
+}
+
+void pbfNode(Pb m, PbfBlock &k, Doc &doc) {
+    int f, w;
+    int64_t id = 0;
+    uint64_t lat = 0, lon = 0;
+    bool visible = true;
+    k.a.clear(), k.b.clear();
+    while (m.next(f, w)) {
+        if (f == 1 && w == 0) id = unzigzag(m.varint());
+        else if (f == 2) m.numbers(w, k.a);
+        else if (f == 3) m.numbers(w, k.b);
+        else if (f == 4 && w == 2) visible = visibleIn(m.bytes());
+        else if (f == 8 && w == 0) lat = m.varint();
+        else if (f == 9 && w == 0) lon = m.varint();
+        else m.skip(w);
+    }
+    LatLon p;
+    if (!m.ok || !visible || !k.latLon(unzigzag(lat), unzigzag(lon), p)) return;
+    doc.nodes[id] = p;
+    if (k.a.empty()) return;
+    Tags t;
+    k.tags(k.a, k.b, t);
+    doc.nodeTags[id] = std::move(t);
+}
+void pbfDense(Pb m, PbfBlock &k, Doc &doc) {   // (ids, coordinates as deltas; tags as key, value, ..., 0 for each)
+    int f, w;
+    k.a.clear(), k.b.clear(), k.c.clear(), k.d.clear(), k.e.clear();
+    while (m.next(f, w)) {
+        if (f == 1) m.numbers(w, k.a);
+        else if (f == 8) m.numbers(w, k.b);
+        else if (f == 9) m.numbers(w, k.c);
+        else if (f == 10) m.numbers(w, k.d);
+        else if (f == 5 && w == 2) {
+            Pb info = m.bytes();
+            int g, v;
+            while (info.next(g, v))
+                if (g == 6) info.numbers(v, k.e);
+                else info.skip(v);
+        } else m.skip(w);
+    }
+    int64_t id = 0, lat = 0, lon = 0;
+    size_t kv = 0, n = std::min(k.a.size(), std::min(k.b.size(), k.c.size()));
+    for (size_t i = 0; i < n; i++) {
+        addDelta(id, k.a[i]), addDelta(lat, k.b[i]), addDelta(lon, k.c[i]);
+        Tags t;
+        for (; kv + 1 < k.d.size() && k.d[kv]; kv += 2) t.kv.emplace_back(k.string(k.d[kv]), k.string(k.d[kv + 1]));
+        kv++;   // (its 0)
+        LatLon p;
+        if ((i < k.e.size() && !k.e[i]) || !k.latLon(lat, lon, p)) continue;
+        doc.nodes[id] = p;
+        if (!t.kv.empty()) doc.nodeTags[id] = std::move(t);
+    }
+}
+void pbfWay(Pb m, PbfBlock &k, Doc &doc) {
+    int f, w;
+    int64_t id = 0;
+    bool visible = true;
+    k.a.clear(), k.b.clear(), k.c.clear(), k.d.clear(), k.e.clear();
+    while (m.next(f, w)) {
+        if (f == 1 && w == 0) id = (int64_t)m.varint();
+        else if (f == 2) m.numbers(w, k.a);
+        else if (f == 3) m.numbers(w, k.b);
+        else if (f == 4 && w == 2) visible = visibleIn(m.bytes());
+        else if (f == 8) m.numbers(w, k.c);
+        else if (f == 9) m.numbers(w, k.d);    // (LocationsOnWays: the nodes' coordinates on the way)
+        else if (f == 10) m.numbers(w, k.e);
+        else m.skip(w);
+    }
+    if (!m.ok || !visible) return;
+    std::vector<int64_t> nds(k.c.size());
+    int64_t ref = 0, lat = 0, lon = 0;
+    for (size_t i = 0; i < k.c.size(); i++) {
+        addDelta(ref, k.c[i]);
+        nds[i] = ref;
+        if (i >= k.d.size() || i >= k.e.size()) continue;
+        addDelta(lat, k.d[i]), addDelta(lon, k.e[i]);
+        LatLon p;
+        if (k.latLon(lat, lon, p) && !doc.nodes.count(ref)) doc.nodes[ref] = p;
+    }
+    if (doc.wayIndex.count(id)) return;   // (the first of two with one id)
+    Way way{id, std::move(nds), {}};
+    k.tags(k.a, k.b, way.tags);
+    doc.wayIndex[id] = doc.ways.size();
+    doc.ways.push_back(std::move(way));
+}
+void pbfRelation(Pb m, PbfBlock &k, Doc &doc) {
+    int f, w;
+    int64_t id = 0;
+    bool visible = true;
+    k.a.clear(), k.b.clear(), k.c.clear(), k.d.clear(), k.e.clear();
+    while (m.next(f, w)) {
+        if (f == 1 && w == 0) id = (int64_t)m.varint();
+        else if (f == 2) m.numbers(w, k.a);
+        else if (f == 3) m.numbers(w, k.b);
+        else if (f == 4 && w == 2) visible = visibleIn(m.bytes());
+        else if (f == 8) m.numbers(w, k.c);    // (roles, as strings)
+        else if (f == 9) m.numbers(w, k.d);    // (member ids, deltas)
+        else if (f == 10) m.numbers(w, k.e);   // (their types: node, way, relation)
+        else m.skip(w);
+    }
+    if (!m.ok || !visible) return;
+    Relation rel{id, {}, {}};
+    int64_t ref = 0;
+    size_t n = std::min(k.c.size(), std::min(k.d.size(), k.e.size()));
+    rel.members.reserve(n);
+    for (size_t i = 0; i < n; i++) {
+        addDelta(ref, k.d[i]);
+        rel.members.push_back({k.e[i] == 0 ? 'n' : k.e[i] == 1 ? 'w' : k.e[i] == 2 ? 'r' : '?', ref, k.string(k.c[i])});
+    }
+    k.tags(k.a, k.b, rel.tags);
+    doc.rels.push_back(std::move(rel));
+}
+// a PrimitiveBlock: its string table and coordinate scale (read first: they may follow the groups), then its groups
+bool pbfData(Pb m, PbfBlock &k, Doc &doc) {
+    int f, w;
+    std::vector<Pb> groups;
+    k.strings.clear(), k.granularity = 100, k.latOffset = k.lonOffset = 0;
+    while (m.next(f, w)) {
+        if (f == 1 && w == 2) {
+            Pb st = m.bytes();
+            int g, v;
+            while (st.next(g, v))
+                if (g == 1 && v == 2) {
+                    Pb b = st.bytes();
+                    k.strings.emplace_back((const char *)b.p, (size_t)(b.end - b.p));
+                } else st.skip(v);
+            if (!st.ok) return false;
+        } else if (f == 2 && w == 2) groups.push_back(m.bytes());
+        else if (f == 17 && w == 0) k.granularity = (int32_t)m.varint();
+        else if (f == 19 && w == 0) k.latOffset = (int64_t)m.varint();
+        else if (f == 20 && w == 0) k.lonOffset = (int64_t)m.varint();
+        else m.skip(w);
+    }
+    if (!m.ok || k.granularity <= 0) return false;
+    for (Pb g : groups) {
+        while (g.next(f, w)) {
+            if (f == 1 && w == 2) pbfNode(g.bytes(), k, doc);
+            else if (f == 2 && w == 2) pbfDense(g.bytes(), k, doc);
+            else if (f == 3 && w == 2) pbfWay(g.bytes(), k, doc);
+            else if (f == 4 && w == 2) pbfRelation(g.bytes(), k, doc);
+            else g.skip(w);   // (changesets)
+        }
+        if (!g.ok) return false;
+    }
+    return true;
+}
+// the HeaderBlock: its bbox the page; false if it needs what this reader does not do (a history file's versions)
+bool pbfHeader(Pb m, Doc &doc) {
+    int f, w;
+    while (m.next(f, w)) {
+        if (f == 1 && w == 2) {
+            Pb b = m.bytes();
+            int g, v;
+            int64_t box[5] = {};
+            while (b.next(g, v))
+                if (g >= 1 && g <= 4 && v == 0) box[g] = unzigzag(b.varint());
+                else b.skip(v);
+            if (b.ok) addBounds(doc, (double)box[4] / 1e9, (double)box[1] / 1e9, (double)box[3] / 1e9, (double)box[2] / 1e9);
+        } else if (f == 4 && w == 2) {
+            std::string need = m.str();
+            if (need != "OsmSchema-V0.6" && need != "DenseNodes") return false;
+        } else m.skip(w);
+    }
+    return m.ok;
+}
+// a Blob's data unpacked (raw, zlib, zstd) into buf, or where it is; false if damaged or packed another way
+bool pbfBlob(Pb m, std::vector<uint8_t> &buf, Pb &out) {
+    int f, w;
+    uint64_t size = 0;
+    Pb zlibData(nullptr, nullptr), zstdData(nullptr, nullptr);
+    bool zl = false, zs = false;
+    while (m.next(f, w)) {
+        if (f == 1 && w == 2) return out = m.bytes(), m.ok;
+        if (f == 2 && w == 0) size = m.varint();
+        else if (f == 3 && w == 2) zlibData = m.bytes(), zl = true;
+        else if (f == 7 && w == 2) zstdData = m.bytes(), zs = true;
+        else m.skip(w);
+    }
+    if (!m.ok || (!zl && !zs) || size > ((uint64_t)64 << 20)) return false;   // (the format's blocks are 32 MB at most)
+    buf.resize(size);
+    if (zl) {
+        uLongf n = (uLongf)size;
+        if (uncompress(buf.data(), &n, zlibData.p, (uLong)(zlibData.end - zlibData.p)) != Z_OK || n != size) return false;
+    } else {
+        size_t n = ZSTD_decompress(buf.data(), size, zstdData.p, (size_t)(zstdData.end - zstdData.p));
+        if (ZSTD_isError(n) || n != size) return false;
+    }
+    out = Pb(buf.data(), buf.data() + size);
+    return true;
+}
+
+// The elements of a PBF file: a 4-byte big-endian length, a BlobHeader (the blob's type and size), the Blob, again
+// and again. false: not one (its first blob is no OSMHeader, or the header needs what is not read). A damaged or
+// cut-off file: the blocks before the damage.
+bool readPbf(const char *data, size_t len, Doc &doc) {
+    const uint8_t *p = (const uint8_t *)data, *end = p + len;
+    std::vector<uint8_t> buf;
+    PbfBlock k;
+    size_t unpacked = 0;
+    bool header = false;
+    while (end - p >= 4) {
+        uint32_t hl = (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3];
+        p += 4;
+        if (hl > 65536 || hl > (size_t)(end - p)) break;
+        Pb h(p, p + hl);
+        p += hl;
+        std::string type;
+        uint64_t size = 0;
+        int f, w;
+        while (h.next(f, w))
+            if (f == 1 && w == 2) type = h.str();
+            else if (f == 3 && w == 0) size = h.varint();
+            else h.skip(w);
+        if (!h.ok || size > (uint64_t)(end - p)) break;
+        Pb blob(p, p + size), block(nullptr, nullptr);
+        p += size;
+        if (!header) {
+            if (type != "OSMHeader" || !pbfBlob(blob, buf, block) || !pbfHeader(block, doc)) return false;
+            header = true;
+        } else if (type != "OSMData") continue;   // (another kind: skipped, as the format says)
+        else if (!pbfBlob(blob, buf, block) || !pbfData(block, k, doc)) break;
+        unpacked += (size_t)(block.end - block.p);
+    }
+    doc.xmlBytes = 10 * unpacked;   // (the glyph budget's size: its XML would be about ten times its blocks unpacked)
+    return header;
+}
+
+// The elements of an <osm> document, or of one gzip'd, or of a PBF file. false: not one (its root is not <osm>). Read in libxml2's
 // recovery: of a file that does not parse whole, a cut-off one say, what it has up to the damage (the element cut off
 // included).
 // memoryMax: the largest file libxml2 reads straight from memory (its limit; the tests lower it to try the other way).
 bool readOsm(const char *data, size_t len, Doc &doc, size_t memoryMax = INT_MAX) {
     if (!len) return false;
+    if (isPbf(data, len)) return readPbf(data, len, doc);
     xmlSAXHandler sax;
     memset(&sax, 0, sizeof sax);
     sax.initialized = XML_SAX2_MAGIC;
@@ -813,6 +1136,68 @@ double ringArea(const plutovg_path_t *p) {   // (of the path's extents: the orde
     return (double)r.w * r.h;
 }
 
+// Geometry far off the page cut at a frame around it. A damaged file (one changed delta moves every node after it) or a
+// typo puts a node thousands of kilometres away: a building or a footway across the world, whose dashes plutovg makes
+// along all of it (millions: seconds each). Only what reaches past the frame is cut, far enough out that nothing on
+// the page changes.
+struct Cut {
+    double x0, y0, x1, y1;
+    bool in(const Pt &p) const { return p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1; }
+};
+Cut cutAround(double w, double h) {   // (the page and twice its size around it)
+    double m = 2 * std::max(w, h);
+    return {-m, -m, w + m, h + m};
+}
+// a ring cut to the frame (Sutherland-Hodgman, edge by edge: even-odd filling inside the frame stays as it was)
+std::vector<Pt> cutRing(std::vector<Pt> a, const Cut &c) {
+    std::vector<Pt> b;
+    for (int e = 0; e < 4 && !a.empty(); e++) {
+        auto inside = [&](const Pt &p) { return e == 0 ? p.x >= c.x0 : e == 1 ? p.x <= c.x1 : e == 2 ? p.y >= c.y0 : p.y <= c.y1; };
+        auto cross = [&](const Pt &p, const Pt &q) {
+            double v = e == 0 ? c.x0 : e == 1 ? c.x1 : e == 2 ? c.y0 : c.y1;
+            double t = e < 2 ? (v - p.x) / (q.x - p.x) : (v - p.y) / (q.y - p.y);
+            return e < 2 ? Pt{v, p.y + t * (q.y - p.y)} : Pt{p.x + t * (q.x - p.x), v};
+        };
+        b.clear();
+        for (size_t i = 0; i < a.size(); i++) {
+            const Pt &p = a[i], &q = a[(i + 1) % a.size()];
+            if (inside(p)) b.push_back(p);
+            if (inside(p) != inside(q)) b.push_back(cross(p, q));
+        }
+        a.swap(b);
+    }
+    return a;
+}
+// a line cut to the frame: the pieces in it (Liang-Barsky, segment by segment)
+void cutLine(const std::vector<Pt> &pts, const Cut &c, std::vector<std::vector<Pt>> &out) {
+    std::vector<Pt> cur;
+    for (size_t i = 0; i + 1 < pts.size(); i++) {
+        const Pt &p = pts[i], &q = pts[i + 1];
+        double t0 = 0, t1 = 1, dx = q.x - p.x, dy = q.y - p.y;
+        bool hit = true;
+        for (auto [d, r] : {std::pair<double, double>{-dx, p.x - c.x0}, {dx, c.x1 - p.x}, {-dy, p.y - c.y0}, {dy, c.y1 - p.y}}) {
+            if (d == 0) hit = hit && r >= 0;
+            else if (d < 0) t0 = std::max(t0, r / d);
+            else t1 = std::min(t1, r / d);
+        }
+        if (!hit || t0 > t1) {
+            if (cur.size() >= 2) out.push_back(cur);
+            cur.clear();
+            continue;
+        }
+        if (t0 > 0 || cur.empty()) {   // (it comes in here: a new piece)
+            if (cur.size() >= 2) out.push_back(cur);
+            cur.assign(1, Pt{p.x + t0 * dx, p.y + t0 * dy});
+        }
+        cur.push_back(Pt{p.x + t1 * dx, p.y + t1 * dy});
+        if (t1 < 1) {   // (it goes out here)
+            out.push_back(cur);
+            cur.clear();
+        }
+    }
+    if (cur.size() >= 2) out.push_back(cur);
+}
+
 }   // namespace
 
 struct nitroosm {
@@ -840,13 +1225,33 @@ static void addFeature(nitroosm &o, const Feature &f) {
     const Style &s = *f.style;
     Path path = newPath();
     std::vector<std::vector<Pt>> named;   // (a named area's rings)
-    auto add = [&](const std::vector<Pt> &pts) {
+    const Cut cut = cutAround(o.w, o.h);
+    bool wasCut = false;
+    float bx0 = 1e30f, by0 = 1e30f, bx1 = -1e30f, by1 = -1e30f;   // (the points' box before any cut: its size orders areas)
+    auto addPts = [&](const std::vector<Pt> &pts) {
         if (f.nameKind) named.push_back(pts);
         for (size_t i = 0; i < pts.size(); i++) {
             if (i) plutovg_path_line_to(path.get(), (float)pts[i].x, (float)pts[i].y);
             else plutovg_path_move_to(path.get(), (float)pts[i].x, (float)pts[i].y);
         }
         if (s.area) plutovg_path_close(path.get());
+    };
+    auto add = [&](const std::vector<Pt> &pts) {
+        bool far = false;
+        for (const Pt &p : pts) {
+            bx0 = std::min(bx0, (float)p.x), by0 = std::min(by0, (float)p.y), bx1 = std::max(bx1, (float)p.x), by1 = std::max(by1, (float)p.y);
+            far = far || !cut.in(p);
+        }
+        if (!far) return addPts(pts);
+        wasCut = true;
+        if (s.area) {
+            std::vector<Pt> r = cutRing(pts, cut);
+            if (r.size() >= 3) addPts(r);
+            return;
+        }
+        std::vector<std::vector<Pt>> pieces;
+        cutLine(pts, cut, pieces);
+        for (const auto &piece : pieces) addPts(piece);
     };
     std::vector<Pt> pts;
     for (const auto &line : f.lines) {
@@ -864,11 +1269,9 @@ static void addFeature(nitroosm &o, const Feature &f) {
             for (const auto &r : rings) add(r);
     }
     if (plutovg_path_get_elements(path.get(), nullptr) == 0) return;
-    if (!named.empty()) {
-        plutovg_rect_t r;
-        plutovg_path_extents(path.get(), &r, false);
-        o.areaNames.push_back({f.name, f.nameKind, std::move(named), (double)r.w * r.h});
-    }
+    // (an area's size, its order among the others: of all its points, cut or not)
+    const double size = wasCut ? (double)(bx1 - bx0) * (by1 - by0) : ringArea(path.get());
+    if (!named.empty()) o.areaNames.push_back({f.name, f.nameKind, std::move(named), size});
     float px = z17(o);
     Item base;
     base.path = path;
@@ -880,7 +1283,7 @@ static void addFeature(nitroosm &o, const Feature &f) {
         a.fill = s.fill;
         a.stroke = s.edge;
         a.width = s.edgeWidth * px;
-        a.size = ringArea(path.get());
+        a.size = size;
         addItem(o, std::move(a));
         return;
     }

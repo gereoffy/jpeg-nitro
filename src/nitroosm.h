@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 A'rpi - part of jpeg-nitro (https://github.com/gereoffy/jpeg-nitro)
 //
-// nitroosm: OpenStreetMap XML (.osm: openstreetmap.org's export, JOSM's saves, Overpass answers) for
+// nitroosm: OpenStreetMap XML (.osm: openstreetmap.org's export, JOSM's saves, Overpass answers; .osm.gz) and
+// its binary format (.osm.pbf: Geofabrik's and BBBike's extracts, read whole into memory) for
 // the viewers: a quick look at what a file holds, drawn as a map in OpenStreetMap Carto's colours,
 // not a map application. Our own reader over libxml2: one page, the exported area (<bounds>), in
 // metres on the ground with y down; land use, water, buildings (with their courtyards), roads and
@@ -18,8 +19,8 @@ extern "C" {
 
 typedef struct nitroosm nitroosm;
 
-// data: the .osm file, or it gzip'd (.osm.gz: unpacked as it is read, never whole). NULL if it is not OpenStreetMap
-// data or nothing in it is drawn.
+// data: the .osm file, or it gzip'd (.osm.gz: unpacked as it is read, never whole), or a .osm.pbf. NULL if it is not
+// OpenStreetMap data or nothing in it is drawn.
 nitroosm *nitroosm_load(const void *data, size_t len);
 void nitroosm_free(nitroosm *osm);
 
