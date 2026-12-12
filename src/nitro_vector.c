@@ -11,6 +11,7 @@
 #include "nitrometa.h"
 #include "nitrocdr.h"
 #include "nitrodio.h"
+#include "nitroosm.h"
 #include "nitropdf.h"
 #include "nitrotype.h"
 #include "nitrodjvu.h"
@@ -25,13 +26,13 @@
 const char *const nv_vector_exts[] = {
 #ifdef NV_VECTOR   // (the library built with the readers: NITROVEC = 1)
     "svg", "svgz", "dxf", "dwg", "wmf", "emf", "wmz", "emz", "cdr", "cmx", "vsd", "vsdx", "vsdm", "vdx", "vst", "vstx", "vstm", "vtx", "vss", "vssx", "vssm", "vsx",
-    "drawio", "dio", "pdf", "ai", "ttf", "otf", "ttc", "otc", "woff", "woff2", "eot", "pfb", "pfa", "djvu", "djv",
+    "drawio", "dio", "osm", "pdf", "ai", "ttf", "otf", "ttc", "otc", "woff", "woff2", "eot", "pfb", "pfa", "djvu", "djv",
 #endif
     NULL};
 
 const char *nv_vector_formats(void) {
 #ifdef NV_VECTOR
-    return "SVG, DXF / DWG, WMF / EMF, CorelDRAW, Visio, draw.io, PDF, DjVu and fonts";
+    return "SVG, DXF / DWG, WMF / EMF, CorelDRAW, Visio, draw.io, OpenStreetMap, PDF, DjVu and fonts";
 #else
     return "";
 #endif
@@ -41,7 +42,8 @@ const char *nv_vector_mimes(void) {
 #ifdef NV_VECTOR
     return "image/svg+xml;image/svg+xml-compressed;image/vnd.dxf;image/vnd.dwg;image/wmf;image/emf;image/x-wmf;image/x-emf;"
            "image/x-coreldraw;application/vnd.visio;application/vnd.ms-visio.drawing.main+xml;application/vnd.ms-visio.drawing.macroEnabled.main+xml;"
-           "application/vnd.ms-visio.stencil.main+xml;application/vnd.ms-visio.template.main+xml;application/pdf;application/illustrator;"
+           "application/vnd.ms-visio.stencil.main+xml;application/vnd.ms-visio.template.main+xml;application/vnd.openstreetmap.data+xml;"
+           "application/pdf;application/illustrator;"
            "font/ttf;font/otf;font/collection;font/woff;font/woff2;application/x-font-ttf;application/x-font-otf;application/vnd.ms-opentype;application/vnd.ms-fontobject;application/x-font-type1;image/vnd.djvu;image/x-djvu;";
 #else
     return "";
@@ -100,6 +102,12 @@ static int dio_render(void *doc, int page, uint8_t *bgra, int w, int h, size_t p
 }
 static void dio_size(void *doc, int page, double *w, double *h) { nitrodio_size(doc, page, w, h); }
 static void dio_free(void *doc) { nitrodio_free(doc); }
+static int osm_render(void *doc, int page, uint8_t *bgra, int w, int h, size_t pitch, double scale, double x0, double y0,
+                      int (*cancelled)(void *), void *ctx) {
+    return nitroosm_render(doc, page, bgra, w, h, pitch, scale, x0, y0, cancelled, ctx);
+}
+static void osm_size(void *doc, int page, double *w, double *h) { nitroosm_size(doc, page, w, h); }
+static void osm_free(void *doc) { nitroosm_free(doc); }
 static int pdf_render(void *doc, int page, uint8_t *bgra, int w, int h, size_t pitch, double scale, double x0, double y0,
                       int (*cancelled)(void *), void *ctx) {
     return nitropdf_render(doc, page, bgra, w, h, pitch, scale, x0, y0, cancelled, ctx);
@@ -139,6 +147,14 @@ static int dxf_text(const uint8_t *p, size_t len) {   // "0" then "SECTION", or 
     if (i >= len || p[i] != '\n') return 0;
     while (i < len && is_space(p[i])) i++;
     return i + 7 <= len && !memcmp(p + i, "SECTION", 7);
+}
+// OpenStreetMap data: "<osm" and a space, '>' or a line break in its first 256 bytes (shared-mime-info's rule:
+// not "<osmChange", a change file)
+static int osm_text(const uint8_t *p, size_t len) {
+    size_t n = len < 256 ? len : 256;
+    for (size_t i = 0; i + 5 <= n; i++)
+        if (!memcmp(p + i, "<osm", 4) && (p[i + 4] == ' ' || p[i + 4] == '>' || p[i + 4] == '\n' || p[i + 4] == '\r' || p[i + 4] == '\t')) return 1;
+    return 0;
 }
 static unsigned u16le(const uint8_t *p) { return p[0] | p[1] << 8; }
 static int metafile(const uint8_t *p, size_t len) {   // EMF: its header record; WMF: the placeable or the plain header
@@ -231,6 +247,15 @@ NvVector *nv_vector_open(const char *name, const void *data, size_t len) {
         v->free = dio_free;
         v->pages = nitrodio_pages(v->doc);
         v->mode = NV_MODE_DRAWIO;
+    }
+    static const char *const osm_exts[] = {"osm", NULL};   // (before SVG too)
+    if (!v->doc && (nv_has_ext(name, osm_exts) || osm_text(p, len)) && (v->doc = nitroosm_load(data, len))) {
+        nitroosm_set_background(v->doc, v->background);
+        v->render = osm_render;
+        v->size = osm_size;
+        v->free = osm_free;
+        v->pages = nitroosm_pages(v->doc);
+        v->mode = NV_MODE_OSM;
     }
     static const char *const svg_exts[] = {"svg", "svgz", NULL}, *const dxf_exts[] = {"dxf", "dwg", NULL};   // (a DWG: nitrodxf reads it too, nitrodwg)
     // (SVG also by content: text starting with '<', after a byte order mark and white space)

@@ -13,7 +13,7 @@
 #                        VideoToolbox left out)
 #   make WUFFS=1         with Wuffs (third_party/wuffs.c) for interlaced PNGs before ImageIO (nitropng
 #                        decodes all others)
-#   make NITROVEC=0      no vector drawings (SVG, DXF / DWG, WMF / EMF, CorelDRAW, Visio, draw.io, PDF): their
+#   make NITROVEC=0      no vector drawings (SVG, DXF / DWG, WMF / EMF, CorelDRAW, Visio, draw.io, OpenStreetMap, PDF): their
 #                        libraries from scripts/get-deps.sh (lunasvg, libcdr, libvisio, librevenge, lcms2,
 #                        libxml2, pdfparse3, FreeType) and our readers over them are left out (libnitrovec.a holds nothing then)
 #   make MIMALLOC=0      the vector drawings' code with the system malloc, not mimalloc
@@ -349,7 +349,7 @@ flatpak: $(FLATPAK_MANIFEST) packaging/flatpak/$(GNOME_APP_ID).metainfo.xml $(GN
 	@echo "built $(FLATPAK_BUNDLE)"
 
 # The vector drawings' library, libnitrovec.a (NITROVEC = 1; nitro_vector.h is its interface): our
-# readers (nitrosvg, nitrodxf + nitrodwg, nitrometa, nitrocdr, nitrodio, nitropdf, with nitro_font and
+# readers (nitrosvg, nitrodxf + nitrodwg, nitrometa, nitrocdr, nitrodio, nitroosm, nitropdf, with nitro_font and
 # nitro_vector) over the libraries from scripts/get-deps.sh, each compiled apart from its own checkout
 # under third_party/ - an object directory and a stamp per library below, so a change in one
 # recompiles that one - and all archived together: one library to link. lunasvg (with plutovg, the
@@ -403,11 +403,11 @@ PDFP_C    = $(PDFP)/pdfcrypt.c
 PDFP_CXX  = $(PDFP)/pdfparse3.cpp
 PDFP_DEPS = $(PDFP_C) $(PDFP_CXX) $(wildcard $(PDFP)/*.h) $(wildcard $(PDFP)/.stamp-*)
 # our readers: the ones drawing with plutovg alone, built as lunasvg is (no exceptions, no RTTI), and
-# the two over librevenge / libxml2 (nitrocdr, nitrodio: librevenge throws), with nitro_vector in C
+# the ones over librevenge / libxml2 (nitrocdr, nitrodio, nitroosm: librevenge throws), with nitro_vector in C
 NITRO_SVG_CXX := src/nitrosvg.cpp src/nitrodxf.cpp src/nitrodwg.cpp src/nitrometa.cpp src/nitro_font.cpp src/nitropdf.cpp src/nitroai.cpp src/nitrotype.cpp
-NITRO_CDR_CXX := src/nitrocdr.cpp src/nitrodio.cpp
+NITRO_CDR_CXX := src/nitrocdr.cpp src/nitrodio.cpp src/nitroosm.cpp
 NITRO_DEPS := src/nitro_vector.c src/nitro_vector.h src/nitro_load.h src/nitro_os.h $(NITRO_SVG_CXX) $(NITRO_CDR_CXX) \
-              src/nitrosvg.h src/nitrodxf.h src/nitrodwg.h src/nitrometa.h src/nitro_font.h src/nitro_draw.h src/nitrocdr.h src/nitrodio.h third_party/drawio/nitrodio_stencils.h src/nitrotiff.h \
+              src/nitrosvg.h src/nitrodxf.h src/nitrodwg.h src/nitrometa.h src/nitro_font.h src/nitro_draw.h src/nitrocdr.h src/nitrodio.h src/nitroosm.h third_party/drawio/nitrodio_stencils.h src/nitrotiff.h \
               src/nitropdf.h src/nitroai.h src/nitro_cmyk.c src/nitro_cmyk.h src/nitro_cmyk_table.h src/nitrojbig2.c src/nitrojbig2.h src/nitrojpx.h src/nitrodjvu.c src/nitrodjvu.h src/nitro_bilevel.h src/nitroiw44.c src/nitroiw44.h src/nitro_zp.h \
               src/nitrotype.h src/nitro_ft.h src/nitro_xmltag.h src/nitro_num.h
 # (zlib-ng's include/ for the librevenge-based parts, nitrodio and pdfparse3 too, where the system has no zlib.h:

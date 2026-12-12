@@ -1,0 +1,1028 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 A'rpi - part of jpeg-nitro (https://github.com/gereoffy/jpeg-nitro)
+//
+// nitroosm: OpenStreetMap XML maps (see nitroosm.h)
+#include "nitroosm.h"
+#include "nitro_draw.h"
+#include "nitro_font.h"
+#include "nitro_num.h"   // (nn_strtod: coordinates read the same in every locale)
+
+#include <libxml/parser.h>
+#include <libxml/tree.h>
+#include <plutovg.h>
+
+#include <algorithm>
+#include <climits>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace {
+
+// ---- the document ----
+
+struct LatLon {
+    double lat, lon;
+};
+struct Pt {
+    double x, y;
+};
+
+struct Tags {
+    std::vector<std::pair<std::string, std::string>> kv;
+    const char *get(const char *key) const {
+        for (const auto &p : kv)
+            if (p.first == key) return p.second.c_str();
+        return nullptr;
+    }
+    bool is(const char *key, const char *value) const {
+        const char *v = get(key);
+        return v && !strcmp(v, value);
+    }
+};
+
+struct Way {
+    int64_t id;
+    std::vector<int64_t> nds;
+    Tags tags;
+};
+struct Member {
+    char type;   // 'n', 'w', 'r'
+    int64_t ref;
+    std::string role;
+};
+struct Relation {
+    int64_t id;
+    std::vector<Member> members;
+    Tags tags;
+};
+
+struct Doc {
+    std::unordered_map<int64_t, LatLon> nodes;
+    std::unordered_map<int64_t, Tags> nodeTags;   // (the tagged nodes)
+    std::vector<Way> ways;
+    std::unordered_map<int64_t, size_t> wayIndex;
+    std::vector<Relation> rels;
+    bool hasBounds = false;
+    double minlat = 0, minlon = 0, maxlat = 0, maxlon = 0;   // (the union of the <bounds>)
+};
+
+bool is(const xmlNode *n, const char *name) { return n->type == XML_ELEMENT_NODE && !strcmp((const char *)n->name, name); }
+
+// an attribute's value ("" when absent)
+std::string attr(xmlNode *n, const char *name) {
+    xmlChar *v = xmlGetProp(n, (const xmlChar *)name);
+    std::string s = v ? (const char *)v : "";
+    if (v) xmlFree(v);
+    return s;
+}
+bool number(xmlNode *n, const char *name, double &out) {
+    std::string s = attr(n, name);
+    char *end;
+    double v = nn_strtod(s.c_str(), &end);
+    if (s.empty() || end == s.c_str() || !std::isfinite(v)) return false;
+    out = v;
+    return true;
+}
+bool id(xmlNode *n, const char *name, int64_t &out) {
+    std::string s = attr(n, name);
+    char *end;
+    long long v = strtoll(s.c_str(), &end, 10);
+    if (s.empty() || end == s.c_str()) return false;
+    out = v;
+    return true;
+}
+// JOSM marks what was deleted in it, history and Overpass answers what is gone: neither is drawn
+bool gone(xmlNode *n) { return attr(n, "action") == "delete" || attr(n, "visible") == "false"; }
+void readTags(xmlNode *e, Tags &t) {
+    for (xmlNode *k = e->children; k; k = k->next)
+        if (is(k, "tag")) t.kv.emplace_back(attr(k, "k"), attr(k, "v"));
+}
+bool latLon(xmlNode *n, LatLon &p) { return number(n, "lat", p.lat) && number(n, "lon", p.lon) && fabs(p.lat) <= 90 && fabs(p.lon) <= 180; }
+
+struct XmlDocFree {
+    void operator()(xmlDoc *d) const { xmlFreeDoc(d); }
+};
+using XmlDoc = std::unique_ptr<xmlDoc, XmlDocFree>;
+
+// The elements of an <osm> document. false: not one (its root is not <osm>). A file that does not parse
+// whole, a cut-off one say, is read again in libxml2's recovery: what it has up to the damage.
+bool readOsm(const char *data, size_t len, Doc &doc) {
+    if (!len || len > (size_t)INT_MAX) return false;
+    const int opts = XML_PARSE_NONET | XML_PARSE_NOERROR | XML_PARSE_NOWARNING | XML_PARSE_HUGE;
+    XmlDoc x(xmlReadMemory(data, (int)len, nullptr, nullptr, opts));
+    if (!x || !xmlDocGetRootElement(x.get())) x.reset(xmlReadMemory(data, (int)len, nullptr, nullptr, opts | XML_PARSE_RECOVER));
+    xmlNode *root = x ? xmlDocGetRootElement(x.get()) : nullptr;
+    if (!root || !is(root, "osm")) return false;
+    for (xmlNode *e = root->children; e; e = e->next) {
+        if (e->type != XML_ELEMENT_NODE) continue;
+        if (is(e, "bounds")) {
+            double a, b, c, d;
+            if (!number(e, "minlat", a) || !number(e, "minlon", b) || !number(e, "maxlat", c) || !number(e, "maxlon", d)) continue;
+            if (!(a < c && b < d)) continue;   // (empty, or across the date line: not a page)
+            a = std::max(a, -90.0), c = std::min(c, 90.0), b = std::max(b, -180.0), d = std::min(d, 180.0);
+            if (!doc.hasBounds) doc.minlat = a, doc.minlon = b, doc.maxlat = c, doc.maxlon = d;
+            else {
+                doc.minlat = std::min(doc.minlat, a), doc.minlon = std::min(doc.minlon, b);
+                doc.maxlat = std::max(doc.maxlat, c), doc.maxlon = std::max(doc.maxlon, d);
+            }
+            doc.hasBounds = true;
+            continue;
+        }
+        if (gone(e)) continue;
+        int64_t i;
+        if (!id(e, "id", i)) continue;
+        if (is(e, "node")) {
+            LatLon p;
+            if (!latLon(e, p)) continue;
+            doc.nodes[i] = p;
+            Tags t;
+            readTags(e, t);
+            if (!t.kv.empty()) doc.nodeTags[i] = std::move(t);
+        } else if (is(e, "way")) {
+            Way w{i, {}, {}};
+            for (xmlNode *k = e->children; k; k = k->next) {
+                int64_t r;
+                if (!is(k, "nd") || !id(k, "ref", r)) continue;
+                w.nds.push_back(r);
+                LatLon p;   // (Overpass's "out geom": the coordinates on the reference, no <node>)
+                if (latLon(k, p) && !doc.nodes.count(r)) doc.nodes[r] = p;
+            }
+            readTags(e, w.tags);
+            if (doc.wayIndex.count(i)) continue;   // (the first of two with one id)
+            doc.wayIndex[i] = doc.ways.size();
+            doc.ways.push_back(std::move(w));
+        } else if (is(e, "relation")) {
+            Relation r{i, {}, {}};
+            for (xmlNode *k = e->children; k; k = k->next) {
+                int64_t ref;
+                if (!is(k, "member") || !id(k, "ref", ref)) continue;
+                std::string t = attr(k, "type");
+                r.members.push_back({t == "node" ? 'n' : t == "way" ? 'w' : t == "relation" ? 'r' : '?', ref, attr(k, "role")});
+            }
+            readTags(e, r.tags);
+            doc.rels.push_back(std::move(r));
+        }
+    }
+    return true;
+}
+
+// ---- the page ----
+
+constexpr double kR = 6378137;            // (Web Mercator's sphere)
+constexpr double kMaxLat = 85.0511287798;   // (where Web Mercator ends: a square world)
+double mercX(double lon) { return kR * lon * M_PI / 180; }
+double mercY(double lat) {
+    lat = std::max(-kMaxLat, std::min(kMaxLat, lat));
+    return kR * std::log(std::tan(M_PI / 4 + lat * M_PI / 360));
+}
+
+// The page: Web Mercator metres of its top left (north west) corner, and k, the cosine of the latitude of its
+// Mercator middle: Mercator metres times k are metres on the ground there.
+struct Frame {
+    double mx0 = 0, my0 = 0, k = 1;
+};
+Pt project(double lat, double lon, const Frame &f) { return {(mercX(lon) - f.mx0) * f.k, (f.my0 - mercY(lat)) * f.k}; }
+Frame frameOf(double minlat, double minlon, double maxlat, double maxlon, double *w, double *h) {
+    Frame f;
+    double y0 = mercY(minlat), y1 = mercY(maxlat), yc = (y0 + y1) / 2;
+    f.k = std::cos(2 * std::atan(std::exp(yc / kR)) - M_PI / 2);
+    f.mx0 = mercX(minlon), f.my0 = y1;
+    *w = (mercX(maxlon) - f.mx0) * f.k;
+    *h = (y1 - y0) * f.k;
+    return f;
+}
+
+
+// ---- the style: OpenStreetMap Carto's (CC0; its colours, its widths at zoom 17, its order) ----
+
+enum Layer { kLandcover, kWater, kBuilding, kRoad, kBoundary };
+struct Style {
+    Layer layer;
+    uint32_t fill;     // an area's fill, a line's colour (0xAARRGGBB; 0: none)
+    uint32_t edge;     // an area's outline, a road's casing, a path's background, a boundary's white line under it
+    float width;       // zoom 17 pixels: a road's whole width (its two casings in it), a line's
+    float edgeWidth;   // an area's outline, a road's casing (each side), a path's background (each side)
+    float edgeAlpha;   // (a path's background: 0.4)
+    float alpha;       // (a boundary: 0.5)
+    int rank;          // a road's importance (its names placed first, its fill drawn over lesser ones)
+    bool area;
+    std::vector<float> dash;   // zoom 17 pixels
+};
+
+Style areaStyle(Layer l, uint32_t fill, uint32_t outline = 0, float outlineWidth = 0) { return {l, fill, outline, 0, outlineWidth, 1, 1, 0, true, {}}; }
+Style roadStyle(uint32_t fill, uint32_t casing, float width, float casingWidth, int rank) {
+    return {kRoad, fill, casing, width, casingWidth, 1, 1, rank, false, {}};
+}
+Style pathStyle(uint32_t color, float width, std::vector<float> dash, int rank) {   // (a white background under it, 1 px each side)
+    return {kRoad, color, 0xffffffff, width, 1, 0.4f, 1, rank, false, std::move(dash)};
+}
+Style lineStyle(Layer l, uint32_t color, float width) { return {l, color, 0, width, 0, 1, 1, 0, false, {}}; }
+
+const Style *landcover(const Tags &t) {
+    struct Entry {
+        const char *key, *value;
+        uint32_t fill;
+    };
+    static const Entry table[] = {
+        {"landuse", "residential", 0xffe0dfdf},  {"landuse", "commercial", 0xfff2dad9},    {"landuse", "retail", 0xffffd6d1},
+        {"landuse", "industrial", 0xffebdbe8},   {"landuse", "railway", 0xffebdbe8},       {"landuse", "construction", 0xffc7c7b4},
+        {"landuse", "brownfield", 0xffc7c7b4},   {"landuse", "grass", 0xffcdebb0},         {"landuse", "meadow", 0xffcdebb0},
+        {"landuse", "village_green", 0xffcdebb0}, {"landuse", "flowerbed", 0xffcdebb0},    {"leisure", "garden", 0xffcdebb0},
+        {"natural", "grassland", 0xffcdebb0},    {"landuse", "forest", 0xffadd19e},        {"natural", "wood", 0xffadd19e},
+        {"natural", "scrub", 0xffc8d7ab},        {"natural", "heath", 0xffd6d99f},         {"leisure", "park", 0xffc8facc},
+        {"leisure", "playground", 0xffdffce2},   {"leisure", "dog_park", 0xffdffce2},      {"leisure", "sports_centre", 0xffdffce2},
+        {"leisure", "stadium", 0xffdffce2},      {"leisure", "pitch", 0xff88e0be},         {"leisure", "track", 0xff88e0be},
+        {"amenity", "parking", 0xffeeeeee},      {"amenity", "school", 0xffffffe5},        {"amenity", "university", 0xffffffe5},
+        {"amenity", "college", 0xffffffe5},      {"amenity", "kindergarten", 0xffffffe5},  {"amenity", "hospital", 0xffffffe5},
+        {"landuse", "cemetery", 0xffaacbaf},     {"amenity", "grave_yard", 0xffaacbaf},    {"landuse", "allotments", 0xffc9e1bf},
+        {"landuse", "farmland", 0xffeef0d5},     {"landuse", "garages", 0xffdfddce},       {"landuse", "religious", 0xffd0d0d0},
+        {"amenity", "place_of_worship", 0xffd0d0d0}, {"natural", "sand", 0xfff5e9c6},      {"natural", "bare_rock", 0xffeee5dc},
+    };
+    static const std::vector<Style> styles = [] {
+        std::vector<Style> v;
+        for (const Entry &e : table) v.push_back(areaStyle(kLandcover, e.fill));
+        return v;
+    }();
+    for (size_t i = 0; i < sizeof table / sizeof *table; i++)
+        if (t.is(table[i].key, table[i].value)) return &styles[i];
+    return nullptr;
+}
+
+const Style *road(const char *hw, const Tags &t) {
+    static const Style motorway = roadStyle(0xffe892a2, 0xffdc2a67, 18, 1, 9), trunk = roadStyle(0xfff9b29c, 0xffc84e2f, 18, 1, 8),
+                       primary = roadStyle(0xfffcd6a4, 0xffa06b00, 18, 1, 7), secondary = roadStyle(0xfff7fabf, 0xff707d05, 18, 1, 6),
+                       tertiary = roadStyle(0xffffffff, 0xff8f8f8f, 18, 0.8f, 5), motorwayLink = roadStyle(0xffe892a2, 0xffdc2a67, 12, 0.8f, 9),
+                       trunkLink = roadStyle(0xfff9b29c, 0xffc84e2f, 12, 0.8f, 8), primaryLink = roadStyle(0xfffcd6a4, 0xffa06b00, 12, 0.8f, 7),
+                       secondaryLink = roadStyle(0xfff7fabf, 0xff707d05, 12, 0.8f, 6), tertiaryLink = roadStyle(0xffffffff, 0xff8f8f8f, 12, 0.8f, 5),
+                       minor = roadStyle(0xffffffff, 0xffbbbbbb, 12, 0.8f, 4), living = roadStyle(0xffededed, 0xffbbbbbb, 12, 0.8f, 4),
+                       pedestrian = roadStyle(0xffdddde8, 0xff999999, 12, 0.8f, 3), unknown = roadStyle(0xffdddddd, 0xffbbbbbb, 7, 0.8f, 2),
+                       service = roadStyle(0xffffffff, 0xffbbbbbb, 7, 0.8f, 2), serviceMinor = roadStyle(0xffffffff, 0xffbbbbbb, 3.5f, 0.8f, 2),
+                       footway = pathStyle(0xfffa8072, 1.3f, {3, 3}, 1), footwayRough = pathStyle(0xfffa8072, 1.3f, {1, 3, 2, 4}, 1),
+                       steps = pathStyle(0xfffa8072, 3, {2, 1}, 1), cycleway = pathStyle(0xff0000ff, 0.9f, {3, 3}, 1),
+                       bridleway = pathStyle(0xff008000, 1.2f, {4, 2}, 1), track = pathStyle(0xff996600, 1.5f, {5, 4, 2, 4}, 1);
+    struct Entry {
+        const char *value;
+        const Style *style;
+    };
+    static const Entry table[] = {
+        {"motorway", &motorway},   {"trunk", &trunk},           {"primary", &primary},         {"secondary", &secondary},
+        {"tertiary", &tertiary},   {"motorway_link", &motorwayLink}, {"trunk_link", &trunkLink}, {"primary_link", &primaryLink},
+        {"secondary_link", &secondaryLink}, {"tertiary_link", &tertiaryLink}, {"unclassified", &minor}, {"residential", &minor},
+        {"living_street", &living}, {"pedestrian", &pedestrian}, {"road", &unknown},          {"service", &service},
+        {"footway", &footway},     {"path", &footway},          {"steps", &steps},             {"cycleway", &cycleway},
+        {"bridleway", &bridleway}, {"track", &track},
+    };
+    for (const Entry &e : table) {
+        if (strcmp(hw, e.value)) continue;
+        if (e.style == &service) {   // (parking aisles, driveways, drive-throughs: OSM Carto's narrower service roads)
+            const char *k = t.get("service");
+            if (k && (!strcmp(k, "parking_aisle") || !strcmp(k, "driveway") || !strcmp(k, "drive-through"))) return &serviceMinor;
+        }
+        if (e.style == &footway) {   // (a paved one: even dashes)
+            const char *k = t.get("surface");
+            bool paved = k && (!strcmp(k, "paved") || !strcmp(k, "asphalt") || !strcmp(k, "concrete") || !strcmp(k, "paving_stones") || !strcmp(k, "sett"));
+            if (!paved) return &footwayRough;
+        }
+        return e.style;
+    }
+    return nullptr;
+}
+
+int layerOf(const Tags &t) {
+    const char *l = t.get("layer");
+    return l ? std::max(-9, std::min(9, atoi(l))) : 0;
+}
+bool yes(const char *v) { return v && strcmp(v, "no") != 0; }
+
+// an administrative boundary of a level (2..10; else NULL): purple at 0.5 over a white line, dashed
+const Style *adminStyle(int level) {
+    static const Style admin[] = {   // (levels 2..6, 7, 8, 9, 10: their width and dashes at zoom 17)
+        {kBoundary, 0xff8d618b, 0xffffffff, 2.1f, 0, 1, 0.5f, 0, false, {16, 2, 3, 2}},
+        {kBoundary, 0xff8d618b, 0xffffffff, 1.8f, 0, 1, 0.5f, 0, false, {12, 2, 3, 2, 3, 2}},
+        {kBoundary, 0xff8d618b, 0xffffffff, 1.6f, 0, 1, 0.5f, 0, false, {10, 2, 2, 2, 3, 2, 2, 2}},
+        {kBoundary, 0xff8d618b, 0xffffffff, 1.4f, 0, 1, 0.5f, 0, false, {0, 4, 2, 2, 3, 2, 2, 4}},
+        {kBoundary, 0xff8d618b, 0xffffffff, 1.2f, 0, 1, 0.5f, 0, false, {0, 3, 2, 2, 2, 3}},
+    };
+    return level >= 2 && level <= 10 ? &admin[level <= 6 ? 0 : level - 6] : nullptr;
+}
+int adminLevel(const Tags &t) {
+    const char *a = t.get("admin_level");
+    return t.is("boundary", "administrative") && a ? atoi(a) : 0;
+}
+
+// What a way or relation with these tags is drawn as (closed: a way whose ends meet, or a multipolygon); NULL: not
+// drawn in this version (what is under ground, public transport, points of interest, the unknown).
+const Style *classify(const Tags &t, bool closed, Layer *layer) {
+    static const Style building = areaStyle(kBuilding, 0xffd9d0c9, 0xffb9a99c, 0.5f),   // (outline: the fill darkened 15 %)
+        pedestrianArea = areaStyle(kRoad, 0xffdddde8, 0xff999999, 0.8f), waterArea = areaStyle(kWater, 0xffaad3df),
+        river = lineStyle(kWater, 0xffaad3df, 10), canal = lineStyle(kWater, 0xffaad3df, 14), stream = lineStyle(kWater, 0xffaad3df, 3.5f),
+        ditch = lineStyle(kWater, 0xffaad3df, 3);
+    const Style *s = nullptr;
+    const char *hw = t.get("highway");
+    if (yes(t.get("tunnel")) || layerOf(t) < 0 || t.get("railway") || t.get("public_transport")) s = nullptr;
+    else if (closed && yes(t.get("building"))) s = &building;
+    else if (hw) {
+        if (!strcmp(hw, "corridor") || (yes(t.get("covered")) && strcmp(hw, "pedestrian"))) s = nullptr;
+        else if (closed && t.is("area", "yes")) s = &pedestrianArea;
+        else s = road(hw, t);
+    } else if (const char *w = t.get("waterway")) {
+        if (!strcmp(w, "riverbank")) s = closed ? &waterArea : nullptr;
+        else if (!strcmp(w, "river")) s = &river;
+        else if (!strcmp(w, "canal")) s = &canal;
+        else if (!strcmp(w, "stream")) s = &stream;
+        else if (!strcmp(w, "ditch") || !strcmp(w, "drain")) s = &ditch;
+    } else if (closed && (t.is("natural", "water") || t.get("water") || t.is("landuse", "reservoir") || t.is("landuse", "basin"))) s = &waterArea;
+    else if (closed && (s = landcover(t))) {
+    } else s = adminStyle(adminLevel(t));
+    if (s && layer) *layer = s->layer;
+    return s;
+}
+
+// ---- the display list ----
+
+struct PathFree {
+    void operator()(plutovg_path_t *p) const { plutovg_path_destroy(p); }
+};
+using Path = std::shared_ptr<plutovg_path_t>;
+Path newPath() { return Path(plutovg_path_create(), PathFree()); }
+
+// One thing drawn: a path filled, or stroked (a road's casing and its fill are two of these over one path).
+struct Item {
+    Path path;
+    uint32_t fill = 0, stroke = 0;
+    float width = 0, alpha = 1;   // (metres)
+    std::vector<float> dash;      // (metres)
+    nd::Box box{0, 0, 0, 0};
+    // the drawing order: the Layer, a road's layer tag, its pass (0 casings, 1 fills), its rank; a land cover's size
+    int group = 0, layer = 0, pass = 0, rank = 0;
+    double size = 0;
+};
+
+// A feature as read: what it is drawn as, its rings (an area's, closed) or its line, in latitude and longitude; an
+// area's open chains (a multipolygon whose ways off the page were left out of the export), closed along the page.
+struct Feature {
+    const Style *style;
+    int layer;
+    bool bridge;
+    std::vector<std::vector<LatLon>> lines;
+    std::vector<std::vector<LatLon>> open;
+};
+
+// Ways' node lists joined end to end (either way round) where their ends meet: the rings that close, and the chains
+// that do not.
+void joinChains(std::vector<std::vector<int64_t>> pieces, std::vector<std::vector<int64_t>> &closed, std::vector<std::vector<int64_t>> &open) {
+    pieces.erase(std::remove_if(pieces.begin(), pieces.end(), [](const std::vector<int64_t> &p) { return p.size() < 2; }), pieces.end());
+    while (!pieces.empty()) {
+        std::vector<int64_t> c = std::move(pieces.back());
+        pieces.pop_back();
+        for (bool grown = true; grown && c.front() != c.back();) {
+            grown = false;
+            for (size_t i = 0; i < pieces.size(); i++) {
+                std::vector<int64_t> &q = pieces[i];
+                if (q.front() == c.back()) c.insert(c.end(), q.begin() + 1, q.end());
+                else if (q.back() == c.back()) c.insert(c.end(), q.rbegin() + 1, q.rend());
+                else if (q.back() == c.front()) c.insert(c.begin(), q.begin(), q.end() - 1);
+                else if (q.front() == c.front()) c.insert(c.begin(), q.rbegin(), q.rend() - 1);
+                else continue;
+                pieces.erase(pieces.begin() + (long)i);
+                grown = true;
+                break;
+            }
+        }
+        (c.size() >= 4 && c.front() == c.back() ? closed : open).push_back(std::move(c));
+    }
+}
+
+// An open chain closed along the page (0..w, 0..h): from where it first enters the page to where it last leaves it,
+// then along the page's edge back to the entry, the shorter way round by area (the smaller of the two sides it cuts
+// the page into: the area's side, as an export cuts a large area). false: it does not cross the page, or it starts or
+// ends on it (no edge to close along).
+bool closeAlongBounds(const std::vector<Pt> &chain, double w, double h, std::vector<Pt> &out) {
+    auto inside = [&](Pt p) { return p.x >= 0 && p.x <= w && p.y >= 0 && p.y <= h; };
+    // (Liang-Barsky: the part of a -> b on the page, t0..t1; false: none)
+    auto clip = [&](Pt a, Pt b, double &t0, double &t1) {
+        t0 = 0, t1 = 1;
+        double dx = b.x - a.x, dy = b.y - a.y, pq[4][2] = {{-dx, a.x}, {dx, w - a.x}, {-dy, a.y}, {dy, h - a.y}};
+        for (auto &k : pq) {
+            if (k[0] == 0) {
+                if (k[1] < 0) return false;
+            } else {
+                double t = k[1] / k[0];
+                if (k[0] < 0) t0 = std::max(t0, t);
+                else t1 = std::min(t1, t);
+            }
+        }
+        return t0 < t1;
+    };
+    size_t n = chain.size();
+    if (n < 2 || inside(chain.front()) || inside(chain.back())) return false;
+    size_t i = 0, j = n - 1;
+    double t0 = 0, t1 = 0, u0 = 0, u1 = 0;
+    while (i + 1 < n && !clip(chain[i], chain[i + 1], t0, t1)) i++;
+    if (i + 1 >= n) return false;
+    while (j > i && !clip(chain[j - 1], chain[j], u0, u1)) j--;
+    Pt e{chain[i].x + t0 * (chain[i + 1].x - chain[i].x), chain[i].y + t0 * (chain[i + 1].y - chain[i].y)};
+    Pt x{chain[j - 1].x + u1 * (chain[j].x - chain[j - 1].x), chain[j - 1].y + u1 * (chain[j].y - chain[j - 1].y)};
+    std::vector<Pt> q{e};
+    for (size_t k = i + 1; k <= j - 1; k++) q.push_back(chain[k]);
+    q.push_back(x);
+    // (a point of the edge as the distance along it clockwise from the top left corner; the corners)
+    double per = 2 * (w + h);
+    auto along = [&](Pt p) {
+        if (p.y <= 0) return std::max(0.0, std::min(w, p.x));
+        if (p.x >= w) return w + std::max(0.0, std::min(h, p.y));
+        if (p.y >= h) return w + h + (w - std::max(0.0, std::min(w, p.x)));
+        return 2 * w + h + (h - std::max(0.0, std::min(h, p.y)));
+    };
+    const Pt corner[4] = {{0, 0}, {w, 0}, {w, h}, {0, h}};
+    const double at[4] = {0, w, w + h, 2 * w + h};
+    double sx = along(x), se = along(e);
+    auto shoelace = [](const std::vector<Pt> &r) {
+        double a = 0;
+        for (size_t k = 0; k < r.size(); k++) a += r[k].x * r[(k + 1) % r.size()].y - r[(k + 1) % r.size()].x * r[k].y;
+        return fabs(a) / 2;
+    };
+    std::vector<Pt> best;
+    double bestArea = 0;
+    for (int dir = 0; dir < 2; dir++) {   // (clockwise, then counter-clockwise from the exit to the entry)
+        std::vector<Pt> r = q;
+        double from = sx, to = se;
+        double span = dir == 0 ? fmod(to - from + per, per) : fmod(from - to + per, per);
+        std::vector<std::pair<double, int>> cs;
+        for (int k = 0; k < 4; k++) {
+            double d = dir == 0 ? fmod(at[k] - from + per, per) : fmod(from - at[k] + per, per);
+            if (d > 0 && d < span) cs.push_back({d, k});
+        }
+        std::sort(cs.begin(), cs.end());
+        for (auto &c : cs) r.push_back(corner[c.second]);
+        double a = shoelace(r);
+        if (best.empty() || a < bestArea) best = std::move(r), bestArea = a;
+    }
+    out = std::move(best);
+    return true;
+}
+
+// the points of a way's nodes, in runs of present nodes (a node missing from the file breaks a line there)
+std::vector<std::vector<LatLon>> runs(const Doc &d, const std::vector<int64_t> &nds) {
+    std::vector<std::vector<LatLon>> out(1);
+    for (int64_t n : nds) {
+        auto it = d.nodes.find(n);
+        if (it != d.nodes.end()) out.back().push_back(it->second);
+        else if (!out.back().empty()) out.emplace_back();
+    }
+    if (out.back().empty()) out.pop_back();
+    return out;
+}
+
+// ---- the names ----
+
+constexpr float kLabelM = 1.5f;   // the street names' font size in metres (readable when zoomed in, not at 100 %)
+
+// a character of a name, placed: its baseline origin and the angle it is turned by (radians, y down)
+struct Glyph {
+    plutovg_font_face_t *face;
+    uint32_t cp;
+    float x, y, angle, size;
+};
+// A name placed at load: its glyphs, and all their outlines as one path (rendering touches no font).
+struct Label {
+    std::vector<Glyph> glyphs;   // (every code point, spaces too)
+    Path path;
+    uint32_t text = 0xff000000, halo = 0xffffffff;
+    float size = kLabelM;
+    nd::Box box{0, 0, 0, 0};
+};
+
+double ringArea(const plutovg_path_t *p) {   // (of the path's extents: the order of land cover, larger first)
+    plutovg_rect_t r;
+    plutovg_path_extents(p, &r, false);
+    return (double)r.w * r.h;
+}
+
+}   // namespace
+
+struct nitroosm {
+    Frame frame;
+    double w = 0, h = 0;
+    uint32_t paper = 0xfff2efe9;   // (OSM Carto's land colour)
+    std::vector<Item> items;       // (in drawing order)
+    std::vector<Label> labels;     // (placed at load: drawn over the items when large enough to read)
+};
+
+// metres on the ground per zoom 17 pixel: Web Mercator's zoom 17 pixel, times the page's k
+static float z17(const nitroosm &o) { return (float)(2 * M_PI * kR / 256 / 131072 * o.frame.k); }
+
+static void addItem(nitroosm &o, Item it) {
+    float m = it.stroke >> 24 ? it.width / 2 : 0;
+    it.box = nd::pathBox(it.path.get(), m);
+    o.items.push_back(std::move(it));
+}
+
+// a feature's items: an area filled (all its rings one even-odd path) and outlined; a road's casing and fill, a
+// path's background and line, a line
+static void addFeature(nitroosm &o, const Feature &f) {
+    const Style &s = *f.style;
+    Path path = newPath();
+    auto add = [&](const std::vector<Pt> &pts) {
+        for (size_t i = 0; i < pts.size(); i++) {
+            if (i) plutovg_path_line_to(path.get(), (float)pts[i].x, (float)pts[i].y);
+            else plutovg_path_move_to(path.get(), (float)pts[i].x, (float)pts[i].y);
+        }
+        if (s.area) plutovg_path_close(path.get());
+    };
+    std::vector<Pt> pts;
+    for (const auto &line : f.lines) {
+        pts.clear();
+        for (const LatLon &q : line) pts.push_back(project(q.lat, q.lon, o.frame));
+        add(pts);
+    }
+    for (const auto &line : f.open) {   // (an area's chain open at both ends, off the page: closed along it)
+        pts.clear();
+        for (const LatLon &q : line) pts.push_back(project(q.lat, q.lon, o.frame));
+        std::vector<Pt> ring;
+        if (closeAlongBounds(pts, o.w, o.h, ring)) add(ring);
+    }
+    if (plutovg_path_get_elements(path.get(), nullptr) == 0) return;
+    float px = z17(o);
+    Item base;
+    base.path = path;
+    base.group = s.layer;
+    base.layer = s.layer == kRoad ? f.layer : 0;
+    base.rank = s.rank;
+    if (s.area) {
+        Item a = base;
+        a.fill = s.fill;
+        a.stroke = s.edge;
+        a.width = s.edgeWidth * px;
+        a.size = ringArea(path.get());
+        addItem(o, std::move(a));
+        return;
+    }
+    std::vector<float> dash;
+    for (float d : s.dash) dash.push_back(d * px);
+    if (s.layer == kRoad && s.dash.empty()) {   // (a road: its casing under, its fill over; a bridge's casing black)
+        Item c = base;
+        c.stroke = f.bridge ? 0xff000000 : s.edge;
+        c.width = s.width * px;
+        addItem(o, std::move(c));
+        Item l = base;
+        l.pass = 1;
+        l.stroke = s.fill;
+        l.width = (s.width - 2 * s.edgeWidth) * px;
+        addItem(o, std::move(l));
+        return;
+    }
+    if (s.edge >> 24) {   // (a path's background, a boundary's white line)
+        Item b = base;
+        b.stroke = s.edge;
+        b.alpha = s.edgeAlpha;
+        b.width = (s.width + 2 * s.edgeWidth) * px;
+        addItem(o, std::move(b));
+    }
+    Item l = base;
+    l.pass = 1;
+    l.stroke = s.fill;
+    l.alpha = s.alpha;
+    l.width = s.width * px;
+    l.dash = std::move(dash);
+    addItem(o, std::move(l));
+}
+
+// the points of node ids (those in the file)
+static std::vector<LatLon> points(const Doc &d, const std::vector<int64_t> &nds) {
+    std::vector<LatLon> out;
+    for (int64_t n : nds) {
+        auto it = d.nodes.find(n);
+        if (it != d.nodes.end()) out.push_back(it->second);
+    }
+    return out;
+}
+
+// what is drawn of the document, as features
+static void features(const Doc &d, std::vector<Feature> &out) {
+    // the administrative boundaries' ways, tagged or members of a boundary relation: each drawn once, at its most
+    // important (lowest) level
+    std::unordered_map<int64_t, int> boundary;
+    auto addBoundary = [&](int64_t way, int level) {
+        if (!adminStyle(level)) return;
+        auto it = boundary.find(way);
+        if (it == boundary.end() || level < it->second) boundary[way] = level;
+    };
+    for (const Relation &r : d.rels)
+        if (r.tags.is("type", "boundary"))
+            for (const Member &m : r.members)
+                if (m.type == 'w') addBoundary(m.ref, adminLevel(r.tags));
+    for (const Way &w : d.ways)
+        if (adminLevel(w.tags)) addBoundary(w.id, adminLevel(w.tags));
+    for (const Way &w : d.ways) {
+        bool closed = w.nds.size() >= 4 && w.nds.front() == w.nds.back();
+        const Style *s = classify(w.tags, closed, nullptr);
+        if (s && s->layer == kBoundary) continue;   // (below, once)
+        if (!s) continue;
+        Feature f{s, layerOf(w.tags), yes(w.tags.get("bridge")), runs(d, w.nds)};
+        if (s->area && f.lines.size() > 1) {   // (an area with nodes missing: its points that are there, one ring)
+            std::vector<LatLon> all;
+            for (auto &r : f.lines) all.insert(all.end(), r.begin(), r.end());
+            f.lines.assign(1, all);
+        }
+        f.lines.erase(std::remove_if(f.lines.begin(), f.lines.end(), [&](const std::vector<LatLon> &r) { return r.size() < (s->area ? 3u : 2u); }),
+                      f.lines.end());
+        if (!f.lines.empty()) out.push_back(std::move(f));
+    }
+    for (const auto &b : boundary) {
+        auto it = d.wayIndex.find(b.first);
+        if (it == d.wayIndex.end()) continue;
+        Feature f{adminStyle(b.second), 0, false, runs(d, d.ways[it->second].nds), {}};
+        if (!f.lines.empty()) out.push_back(std::move(f));
+    }
+    // multipolygons: their member ways joined into rings, filled even-odd (a courtyard a hole whatever its role)
+    for (const Relation &r : d.rels) {
+        if (!r.tags.is("type", "multipolygon")) continue;
+        Tags t = r.tags;
+        t.kv.emplace_back("area", "yes");   // (a pedestrian square as a multipolygon: an area)
+        const Style *s = classify(t, true, nullptr);
+        std::vector<int64_t> ways;
+        for (const Member &m : r.members)
+            if (m.type == 'w' && d.wayIndex.count(m.ref) && std::find(ways.begin(), ways.end(), m.ref) == ways.end()) ways.push_back(m.ref);
+        if (!s && !ways.empty()) {   // (an old-style one: the tags on its outer way)
+            for (const Member &m : r.members)
+                if (m.type == 'w' && m.role == "outer" && d.wayIndex.count(m.ref)) {
+                    Tags o = d.ways[d.wayIndex.at(m.ref)].tags;
+                    o.kv.emplace_back("area", "yes");
+                    s = classify(o, true, nullptr);
+                    break;
+                }
+        }
+        if (!s || !s->area || ways.empty()) continue;
+        std::vector<std::vector<int64_t>> pieces, closed, open;
+        for (int64_t w : ways) pieces.push_back(d.ways[d.wayIndex.at(w)].nds);
+        joinChains(std::move(pieces), closed, open);
+        Feature f{s, layerOf(r.tags), false, {}, {}};
+        for (auto &c : closed) {
+            std::vector<LatLon> ring = points(d, c);
+            if (ring.size() >= 3) f.lines.push_back(std::move(ring));
+        }
+        for (auto &c : open) {
+            std::vector<LatLon> chain = points(d, c);
+            if (chain.size() >= 2) f.open.push_back(std::move(chain));
+        }
+        if (!f.lines.empty() || !f.open.empty()) out.push_back(std::move(f));
+    }
+}
+
+
+// ---- placing the names (at load, once: every band and every scale draws the same) ----
+
+namespace {
+
+// A polyline measured along its length.
+struct Polyline {
+    std::vector<Pt> p;
+    std::vector<double> s;   // (the distance along it to each point)
+    explicit Polyline(std::vector<Pt> pts) : p(std::move(pts)) {
+        s.assign(p.size(), 0);
+        for (size_t i = 1; i < p.size(); i++) s[i] = s[i - 1] + std::hypot(p[i].x - p[i - 1].x, p[i].y - p[i - 1].y);
+    }
+    double length() const { return s.empty() ? 0 : s.back(); }
+    Pt at(double d) const {
+        size_t i = (size_t)(std::upper_bound(s.begin(), s.end(), d) - s.begin());
+        if (i == 0) return p.front();
+        if (i >= p.size()) return p.back();
+        double t = s[i] > s[i - 1] ? (d - s[i - 1]) / (s[i] - s[i - 1]) : 0;
+        return {p[i - 1].x + t * (p[i].x - p[i - 1].x), p[i - 1].y + t * (p[i].y - p[i - 1].y)};
+    }
+};
+
+// The boxes of the glyphs placed so far, in a grid: a new name may not overlap them.
+struct Occupied {
+    double cell;
+    std::unordered_map<int64_t, std::vector<nd::Box>> grid;
+    explicit Occupied(double c) : cell(c) {}
+    int64_t key(int64_t i, int64_t j) const { return i * 1000003 + j; }
+    template <class F> void cells(const nd::Box &b, F f) const {
+        for (int64_t i = (int64_t)std::floor(b.x0 / cell); i <= (int64_t)std::floor(b.x1 / cell); i++)
+            for (int64_t j = (int64_t)std::floor(b.y0 / cell); j <= (int64_t)std::floor(b.y1 / cell); j++) f(key(i, j));
+    }
+    bool free(const nd::Box &b) const {
+        bool ok = true;
+        cells(b, [&](int64_t k) {
+            auto it = grid.find(k);
+            if (it == grid.end()) return;
+            for (const nd::Box &o : it->second)
+                if (b.x0 < o.x1 && o.x0 < b.x1 && b.y0 < o.y1 && o.y0 < b.y1) ok = false;
+        });
+        return ok;
+    }
+    void add(const nd::Box &b) {
+        cells(b, [&](int64_t k) { grid[k].push_back(b); });
+    }
+};
+
+// a name's characters and their faces (one that has the character, else the name's own), advances at a size
+struct Shaped {
+    std::vector<uint32_t> cps;
+    std::vector<plutovg_font_face_t *> faces;
+    std::vector<float> adv;
+    float length = 0;
+};
+bool shape(const std::string &name, float size, Shaped &out) {   // (caller holds nf_lock)
+    plutovg_font_face_t *base = nf_find_face("Noto Sans", 400, false);
+    if (!base) return false;
+    for (size_t i = 0; i < name.size();) {
+        uint32_t cp = nf_utf8_next(name, i);
+        plutovg_font_face_t *f = base;
+        if (cp != ' ' && !nf_has_glyph(base, cp))
+            if (plutovg_font_face_t *g = nf_find_glyph_face("Noto Sans", 400, false, cp)) f = g;
+        float a = 0;
+        plutovg_font_face_get_glyph_metrics(f, size, cp, &a, nullptr, nullptr);
+        out.cps.push_back(cp), out.faces.push_back(f), out.adv.push_back(a);
+        out.length += a;
+    }
+    return !out.cps.empty() && out.length > 0;
+}
+
+// a glyph's box for the overlap test: a square of its size around the middle of its advance, half a size above the baseline
+nd::Box glyphBox(const Glyph &g, float adv) {
+    float c = cosf(g.angle), s = sinf(g.angle), mx = adv / 2, my = -0.35f * g.size;
+    float x = g.x + mx * c - my * s, y = g.y + mx * s + my * c, r = 0.5f * std::max(g.size, adv);
+    return {x - r, y - r, x + r, y + r};
+}
+
+// Tries to place a name: its glyphs and their boxes; false if any box leaves the page or meets a placed one.
+bool place(Label &l, const std::vector<float> &adv, double w, double h, const Occupied &occ, std::vector<nd::Box> &boxes) {
+    boxes.clear();
+    for (size_t i = 0; i < l.glyphs.size(); i++) {
+        nd::Box b = glyphBox(l.glyphs[i], adv[i]);
+        if (b.x0 < 0 || b.y0 < 0 || b.x1 > w || b.y1 > h || !occ.free(b)) return false;
+        boxes.push_back(b);
+    }
+    return true;
+}
+
+// the outlines of a placed name's glyphs as its path, and its box
+void outline(Label &l) {   // (caller holds nf_lock)
+    l.path = newPath();
+    plutovg_path_t *g = plutovg_path_create();
+    for (const Glyph &q : l.glyphs) {
+        if (q.cp == ' ') continue;
+        plutovg_path_reset(g);
+        plutovg_font_face_get_glyph_path(q.face, q.size, 0, 0, q.cp, g);
+        plutovg_matrix_t m;
+        plutovg_matrix_init_translate(&m, q.x, q.y);
+        plutovg_matrix_rotate(&m, q.angle);
+        plutovg_path_add_path(l.path.get(), g, &m);
+    }
+    plutovg_path_destroy(g);
+    l.box = nd::pathBox(l.path.get(), 0.15f * l.size);
+}
+
+// the names of places: city .. square, at a node or an area's middle, horizontal
+const char *placeKind(const Tags &t, float *size) {
+    static const char *const big[] = {"city", "town", "village", "suburb", "quarter", "borough"};
+    static const char *const small[] = {"neighbourhood", "square", "locality", "city_block", "hamlet", "isolated_dwelling"};
+    const char *p = t.get("place");
+    if (!p || !t.get("name")) return nullptr;
+    for (const char *k : big)
+        if (!strcmp(p, k)) return *size = 1.5f * kLabelM, p;
+    for (const char *k : small)
+        if (!strcmp(p, k)) return *size = 1.2f * kLabelM, p;
+    return nullptr;
+}
+
+}   // namespace
+
+static void placeLabels(nitroosm &o, const Doc &d) {
+    std::lock_guard<std::mutex> lock(nf_lock());
+    Occupied occ(4 * kLabelM);
+    std::vector<nd::Box> boxes;
+    // places first: nodes, then ways and multipolygons at their box's middle
+    struct Place {
+        Pt at;
+        std::string name;
+        float size;
+    };
+    std::vector<Place> places;
+    for (const auto &n : d.nodeTags) {
+        float size;
+        auto it = d.nodes.find(n.first);
+        if (it != d.nodes.end() && placeKind(n.second, &size)) places.push_back({project(it->second.lat, it->second.lon, o.frame), n.second.get("name"), size});
+    }
+    auto boxMiddle = [&](const std::vector<int64_t> &nds, Pt &c) {
+        double x0 = 1e30, y0 = 1e30, x1 = -1e30, y1 = -1e30;
+        for (int64_t n : nds) {
+            auto it = d.nodes.find(n);
+            if (it == d.nodes.end()) continue;
+            Pt p = project(it->second.lat, it->second.lon, o.frame);
+            x0 = std::min(x0, p.x), y0 = std::min(y0, p.y), x1 = std::max(x1, p.x), y1 = std::max(y1, p.y);
+        }
+        c = {(x0 + x1) / 2, (y0 + y1) / 2};
+        return x0 <= x1;
+    };
+    for (const Way &w : d.ways) {
+        float size;
+        Pt c;
+        if (placeKind(w.tags, &size) && boxMiddle(w.nds, c)) places.push_back({c, w.tags.get("name"), size});
+    }
+    for (const Relation &r : d.rels) {
+        float size;
+        Pt c;
+        if (!placeKind(r.tags, &size)) continue;
+        std::vector<int64_t> nds;
+        for (const Member &m : r.members)
+            if (m.type == 'w' && d.wayIndex.count(m.ref)) {
+                const auto &v = d.ways[d.wayIndex.at(m.ref)].nds;
+                nds.insert(nds.end(), v.begin(), v.end());
+            }
+        if (boxMiddle(nds, c)) places.push_back({c, r.tags.get("name"), size});
+    }
+    std::stable_sort(places.begin(), places.end(), [](const Place &a, const Place &b) { return a.size > b.size; });
+    for (const Place &p : places) {
+        Shaped sh;
+        if (!shape(p.name, p.size, sh)) continue;
+        Label l;
+        l.size = p.size;
+        l.text = 0xff222222;
+        float x = (float)(p.at.x - sh.length / 2), y = (float)(p.at.y + 0.35f * p.size);
+        for (size_t i = 0; i < sh.cps.size(); i++) {
+            l.glyphs.push_back({sh.faces[i], sh.cps[i], x, y, 0, p.size});
+            x += sh.adv[i];
+        }
+        if (!place(l, sh.adv, o.w, o.h, occ, boxes)) continue;
+        for (const nd::Box &b : boxes) occ.add(b);
+        outline(l);
+        o.labels.push_back(std::move(l));
+    }
+    // streets: the named ways drawn as roads, by name, joined into chains; the more important and longer first
+    std::unordered_map<std::string, std::pair<int, std::vector<std::vector<int64_t>>>> streets;
+    for (const Way &w : d.ways) {
+        const char *name = w.tags.get("name");
+        const Style *s = name && *name ? classify(w.tags, w.nds.size() >= 4 && w.nds.front() == w.nds.back(), nullptr) : nullptr;
+        if (!s || s->layer != kRoad || s->area) continue;
+        auto &e = streets[name];
+        e.first = std::max(e.first, s->rank);
+        e.second.push_back(w.nds);
+    }
+    struct Chain {
+        const std::string *name;
+        int rank;
+        Polyline line;
+    };
+    std::vector<Chain> chains;
+    for (auto &st : streets) {
+        std::vector<std::vector<int64_t>> closed, open;
+        joinChains(st.second.second, closed, open);
+        for (auto *set : {&closed, &open})
+            for (auto &c : *set) {
+                std::vector<Pt> pts;
+                for (int64_t n : c) {
+                    auto it = d.nodes.find(n);
+                    if (it != d.nodes.end()) pts.push_back(project(it->second.lat, it->second.lon, o.frame));
+                }
+                if (pts.size() >= 2) chains.push_back({&st.first, st.second.first, Polyline(std::move(pts))});
+            }
+    }
+    std::sort(chains.begin(), chains.end(), [](const Chain &a, const Chain &b) {
+        if (a.rank != b.rank) return a.rank > b.rank;
+        if (a.line.length() != b.line.length()) return a.line.length() > b.line.length();
+        return *a.name < *b.name;   // (a fixed order: the same placement every time)
+    });
+    const float size = kLabelM;
+    const double spacing = 75 * kLabelM;   // (OSM Carto's: 750 pixels for 10 pixel text)
+    for (const Chain &c : chains) {
+        Shaped sh;
+        if (!shape(*c.name, size, sh)) continue;
+        double len = c.line.length(), need = sh.length + 2 * size;
+        if (need > len) continue;
+        std::vector<double> at{len / 2};   // (the middle, then every spacing both ways)
+        for (double k = spacing; len / 2 - k >= need / 2 || len / 2 + k <= len - need / 2; k += spacing) {
+            if (len / 2 - k >= need / 2) at.push_back(len / 2 - k);
+            if (len / 2 + k <= len - need / 2) at.push_back(len / 2 + k);
+        }
+        for (double mid : at) {
+            double s0 = mid - sh.length / 2, s1 = mid + sh.length / 2;
+            bool back = c.line.at(s1).x < c.line.at(s0).x;   // (it runs right to left there: walked backwards, upright)
+            Label l;
+            l.size = size;
+            double pos = 0;
+            float prev = 0;
+            bool ok = true;
+            for (size_t i = 0; i < sh.cps.size() && ok; i++) {
+                double a0 = back ? s1 - pos : s0 + pos, a1 = back ? s1 - pos - sh.adv[i] : s0 + pos + sh.adv[i];
+                Pt p = c.line.at(a0), q = c.line.at(a1);
+                float ang = (float)std::atan2(q.y - p.y, q.x - p.x);
+                if (sh.adv[i] <= 0) ang = prev;
+                if (i && std::fabs(std::remainder(ang - prev, 2 * M_PI)) > M_PI / 6) ok = false;   // (too sharp a bend)
+                prev = ang;
+                // (the baseline a third of the size below the street's middle line: the letters centred on it)
+                float ox = -0.35f * size * sinf(ang), oy = 0.35f * size * cosf(ang);
+                l.glyphs.push_back({sh.faces[i], sh.cps[i], (float)p.x + ox, (float)p.y + oy, ang, size});
+                pos += sh.adv[i];
+            }
+            if (!ok || !place(l, sh.adv, o.w, o.h, occ, boxes)) continue;
+            for (const nd::Box &b : boxes) occ.add(b);
+            outline(l);
+            o.labels.push_back(std::move(l));
+        }
+    }
+}
+
+static nitroosm *load(const void *data, size_t len) {
+    Doc doc;
+    if (!readOsm((const char *)data, len, doc)) return nullptr;
+    std::vector<Feature> fs;
+    features(doc, fs);
+    if (fs.empty()) return nullptr;
+    double minlat = doc.minlat, minlon = doc.minlon, maxlat = doc.maxlat, maxlon = doc.maxlon;
+    if (!doc.hasBounds) {   // (the box of what is drawn)
+        minlat = minlon = 1e9, maxlat = maxlon = -1e9;
+        for (const Feature &f : fs)
+            for (const auto &line : f.lines)   // (an open chain has no page to be closed along: not in it)
+                for (const LatLon &p : line) {
+                    minlat = std::min(minlat, p.lat), maxlat = std::max(maxlat, p.lat);
+                    minlon = std::min(minlon, p.lon), maxlon = std::max(maxlon, p.lon);
+                }
+    }
+    std::unique_ptr<nitroosm> o(new nitroosm);
+    o->frame = frameOf(minlat, minlon, maxlat, maxlon, &o->w, &o->h);
+    if (!(o->w > 0 && o->h > 0 && std::isfinite(o->w) && std::isfinite(o->h))) return nullptr;
+    for (const Feature &f : fs) addFeature(*o, f);
+    std::stable_sort(o->items.begin(), o->items.end(), [](const Item &a, const Item &b) {
+        if (a.group != b.group) return a.group < b.group;
+        if (a.group == kLandcover) return a.size > b.size;
+        if (a.layer != b.layer) return a.layer < b.layer;
+        if (a.pass != b.pass) return a.pass < b.pass;
+        return a.rank < b.rank;
+    });
+    placeLabels(*o, doc);
+    return o.release();
+}
+
+nitroosm *nitroosm_load(const void *data, size_t len) {
+    try {   // (a C entry point: an allocation that fails on a huge file is "not a map", not an abort)
+        return load(data, len);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+void nitroosm_free(nitroosm *osm) { delete osm; }
+
+int nitroosm_pages(const nitroosm *osm) { return osm ? 1 : 0; }
+
+void nitroosm_set_background(nitroosm *osm, int background) { (void)osm, (void)background; }
+
+void nitroosm_size(const nitroosm *osm, int page, double *w, double *h) {
+    *w = *h = 0;
+    if (!osm || page != 0) return;
+    *w = osm->w;
+    *h = osm->h;
+}
+
+int nitroosm_render(nitroosm *osm, int page, uint8_t *bgra, int w, int h, size_t pitch, double scale, double x0, double y0,
+                    int (*cancelled)(void *ctx), void *ctx) {
+    if (!osm || page != 0 || !nd::renderArgs(w, h, pitch, scale)) return -1;
+    nd::Target t(bgra, w, h, pitch, osm->paper);
+    plutovg_canvas_t *c = t.canvas;
+    plutovg_canvas_scale(c, (float)scale, (float)scale);
+    plutovg_canvas_translate(c, (float)-x0, (float)-y0);
+    double view[4] = {x0, y0, x0 + w / scale, y0 + h / scale};
+    plutovg_canvas_set_line_cap(c, PLUTOVG_LINE_CAP_ROUND);
+    plutovg_canvas_set_line_join(c, PLUTOVG_LINE_JOIN_ROUND);
+    plutovg_canvas_set_fill_rule(c, PLUTOVG_FILL_RULE_EVEN_ODD);
+    size_t n = 0;
+    for (const Item &it : osm->items) {
+        if ((++n & 255) == 0 && cancelled && cancelled(ctx)) return 1;
+        if (!nd::touches(view, it.box.x0, it.box.y0, it.box.x1, it.box.y1)) continue;
+        if (it.fill >> 24) {
+            nd::setRgba(c, it.fill, it.alpha);
+            plutovg_canvas_fill_path(c, it.path.get());
+        }
+        if (it.stroke >> 24) {
+            if (!it.dash.empty() && !nd::within(view, it.box.x0, it.box.y0, it.box.x1, it.box.y1, scale)) continue;
+            nd::setRgba(c, it.stroke, it.alpha);
+            plutovg_canvas_set_line_width(c, std::max(it.width, (float)(1 / scale)));   // (a pixel at least)
+            plutovg_canvas_set_dash(c, 0, it.dash.empty() ? nullptr : it.dash.data(), (int)it.dash.size());
+            plutovg_canvas_stroke_path(c, it.path.get());
+        }
+    }
+    // the names: over everything, a white halo under the letters; left out while smaller than 4 pixels (unreadable)
+    plutovg_canvas_set_fill_rule(c, PLUTOVG_FILL_RULE_NON_ZERO);
+    plutovg_canvas_set_dash(c, 0, nullptr, 0);
+    for (const Label &l : osm->labels) {
+        if ((++n & 255) == 0 && cancelled && cancelled(ctx)) return 1;
+        if (l.size * scale < 4 || !nd::touches(view, l.box.x0, l.box.y0, l.box.x1, l.box.y1)) continue;
+        nd::setRgba(c, l.halo, 0.6f);
+        plutovg_canvas_set_line_width(c, 0.15f * l.size);
+        plutovg_canvas_stroke_path(c, l.path.get());
+        nd::setRgba(c, l.text);
+        plutovg_canvas_fill_path(c, l.path.get());
+    }
+    return 0;
+}

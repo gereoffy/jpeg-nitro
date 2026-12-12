@@ -301,6 +301,7 @@ const char *nv_mode_name(int mode) {
     case NV_MODE_VISIO: return "visio";
     case NV_MODE_META: return "metafile";
     case NV_MODE_DRAWIO: return "drawio";
+    case NV_MODE_OSM: return "osm";
     case NV_MODE_PDF: return "pdf";
     case NV_MODE_FONT: return "font";
     case NV_MODE_DJVU: return "djvu";

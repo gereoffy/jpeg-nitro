@@ -65,7 +65,7 @@ typedef enum { NV_YUV = 0, NV_BGRA = 1, NV_PNG = 2, NV_PLANAR = 3 } NvKind;   //
 enum { NV_MODE_NITROPNG = -4, NV_MODE_NITROPSD = -5, NV_MODE_SVG = -6, NV_MODE_CDR = -7, NV_MODE_NITROHEIC = -8,
        NV_MODE_NITRODNG = -9, NV_MODE_NITROWEBP = -10, NV_MODE_NITROTIFF = -11, NV_MODE_NITROAVIF = -12,
        NV_MODE_DXF = -13, NV_MODE_VISIO = -14, NV_MODE_META = -15, NV_MODE_DRAWIO = -16, NV_MODE_PDF = -17, NV_MODE_FONT = -18, NV_MODE_NITROJPX = -19, NV_MODE_DJVU = -20,
-       NV_MODE_NITRODICOM = -21, NV_MODE_NITROJXL = -22, NV_MODE_NITROPCX = -23 };
+       NV_MODE_NITRODICOM = -21, NV_MODE_NITROJXL = -22, NV_MODE_NITROPCX = -23, NV_MODE_OSM = -24 };
 const char *nv_mode_name(int mode);   // of the modes above; NULL for others
 // The images decoded with an exposure correction (NvDecoder.dng_ev3, NvImage.ev3: the viewers' keys E / Shift+E):
 // a DNG's development, a DICOM picture's shades.
