@@ -167,7 +167,8 @@ struct Attrs {
         return b[k] && (size_t)(e[k] - b[k]) == n && !memcmp(b[k], text, n);
     }
     bool number(int k, double &out) const {
-        size_t n = b[k] ? e[k] - b[k] : 0;
+        if (!b[k]) return false;   // (absent: every <nd> of an ordinary file is asked for its lat)
+        size_t n = e[k] - b[k];
         char small[64];
         std::string large;
         const char *t = small;
