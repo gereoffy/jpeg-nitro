@@ -1314,6 +1314,9 @@ static void addFeature(nitroosm &o, const Feature &f) {
         for (const auto &piece : pieces) addPts(piece);
     };
     std::vector<Pt> pts;
+    size_t elements = 0;   // (the path's room made at once: two elements a point, two a ring's close)
+    for (const auto &line : f.lines) elements += 2 * line.size() + 2;
+    plutovg_path_reserve(path.get(), (int)std::min<size_t>(elements, INT_MAX / 2));
     for (const auto &line : f.lines) {
         pts.clear();
         for (const LatLon &q : line) pts.push_back(project(q.lat, q.lon, o.frame));
@@ -1880,6 +1883,9 @@ static nitroosm *load(const void *data, size_t len) {
     o->maxGlyphs = glyphBudget(doc.xmlBytes);   // (a gzip'd file: the unpacked size)
     o->frame = frameOf(minlat, minlon, maxlat, maxlon, &o->w, &o->h);
     if (!(o->w > 0 && o->h > 0 && std::isfinite(o->w) && std::isfinite(o->h))) return nullptr;
+    size_t items = 0;   // (their room made at once: two of what has an edge under its line - a road, a path, a boundary)
+    for (const Feature &f : fs) items += !f.style->area && f.style->edge >> 24 ? 2 : 1;
+    o->items.reserve(items);
     for (const Feature &f : fs) addFeature(*o, f);
     std::stable_sort(o->items.begin(), o->items.end(), [](const Item &a, const Item &b) {
         if (a.group != b.group) return a.group < b.group;
