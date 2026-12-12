@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -483,7 +484,12 @@ std::vector<std::vector<LatLon>> runs(const Doc &d, const std::vector<int64_t> &
 
 // ---- the names ----
 
-constexpr float kLabelM = 1.5f;   // the street names' font size in metres (readable when zoomed in, not at 100 %)
+// The names' size (the font size, in metres): a street's follows the width its class is drawn at (OSM Carto's zoom 17
+// width), so a name fits its street - a main road's larger than a side street's, a footway's the least; the places'
+// names 1.2 and 1.5 times a residential street's. Readable when zoomed in, not at 100 %.
+constexpr float kLabelOfWidth = 0.45f;   // (of the street's whole drawn width)
+constexpr float kLabelMinM = 2.0f;       // (a path's: its line is a metre wide)
+constexpr float kResidentialPx = 12;     // (a residential street's zoom 17 width)
 
 // a character of a name, placed: its baseline origin and the angle it is turned by (radians, y down)
 struct Glyph {
@@ -496,7 +502,7 @@ struct Label {
     std::vector<Glyph> glyphs;   // (every code point, spaces too)
     Path path;
     uint32_t text = 0xff000000, halo = 0xffffffff;
-    float size = kLabelM;
+    float size = kLabelMinM;
     nd::Box box{0, 0, 0, 0};
 };
 
@@ -783,16 +789,17 @@ void outline(Label &l) {   // (caller holds nf_lock)
     l.box = nd::pathBox(l.path.get(), 0.15f * l.size);
 }
 
-// the names of places: city .. square, at a node or an area's middle, horizontal
+// the names of places: city .. square, at a node or an area's middle, horizontal; size: their size to a residential
+// street's names
 const char *placeKind(const Tags &t, float *size) {
     static const char *const big[] = {"city", "town", "village", "suburb", "quarter", "borough"};
     static const char *const small[] = {"neighbourhood", "square", "locality", "city_block", "hamlet", "isolated_dwelling"};
     const char *p = t.get("place");
     if (!p || !t.get("name")) return nullptr;
     for (const char *k : big)
-        if (!strcmp(p, k)) return *size = 1.5f * kLabelM, p;
+        if (!strcmp(p, k)) return *size = 1.5f, p;
     for (const char *k : small)
-        if (!strcmp(p, k)) return *size = 1.2f * kLabelM, p;
+        if (!strcmp(p, k)) return *size = 1.2f, p;
     return nullptr;
 }
 
@@ -803,9 +810,10 @@ static void placeLabels(nitroosm &o, const Doc &d) {
     // is never drawn: not placed either, as on a huge page with no <bounds> a long road would carry thousands)
     const double maxScale = 32.0 * 8192 / std::max(o.w, o.h);
     auto readable = [&](float size) { return size * maxScale >= 4; };
-    if (!readable(1.5f * kLabelM)) return;
+    const float base = kLabelOfWidth * kResidentialPx * z17(o);   // (a residential street's names)
+    if (!readable(1.5f * base)) return;   // (the largest: a suburb's, a main road's)
     std::lock_guard<std::mutex> lock(nf_lock());
-    Occupied occ(4 * kLabelM);
+    Occupied occ(4 * base);
     std::vector<nd::Box> boxes;
     // places first: nodes, then ways and multipolygons at their box's middle
     struct Place {
@@ -848,8 +856,9 @@ static void placeLabels(nitroosm &o, const Doc &d) {
         if (boxMiddle(nds, c)) places.push_back({c, r.tags.get("name"), size});
     }
     std::stable_sort(places.begin(), places.end(), [](const Place &a, const Place &b) { return a.size > b.size; });
-    for (const Place &p : places) {
+    for (Place &p : places) {
         Shaped sh;
+        p.size *= base;
         if (!readable(p.size)) continue;
         if (!shape(p.name, p.size, sh)) continue;
         Label l;
@@ -865,25 +874,27 @@ static void placeLabels(nitroosm &o, const Doc &d) {
         outline(l);
         o.labels.push_back(std::move(l));
     }
-    // streets: the named ways drawn as roads, by name, joined into chains; the more important and longer first
-    std::unordered_map<std::string, std::pair<int, std::vector<std::vector<int64_t>>>> streets;
+    // streets: the named ways drawn as roads, by name and class, joined into chains; the more important and longer first
+    std::map<std::pair<std::string, const Style *>, std::vector<std::vector<int64_t>>> streets;
     for (const Way &w : d.ways) {
         const char *name = w.tags.get("name");
         const Style *s = name && *name ? classify(w.tags, w.nds.size() >= 4 && w.nds.front() == w.nds.back(), nullptr) : nullptr;
         if (!s || s->layer != kRoad || s->area) continue;
-        auto &e = streets[name];
-        e.first = std::max(e.first, s->rank);
-        e.second.push_back(w.nds);
+        streets[{name, s}].push_back(w.nds);
     }
     struct Chain {
         const std::string *name;
         int rank;
+        float size;
         Polyline line;
     };
     std::vector<Chain> chains;
     for (auto &st : streets) {
+        const Style *s = st.first.second;
+        float size = std::max(kLabelMinM, kLabelOfWidth * s->width * z17(o));
+        if (!readable(size)) continue;
         std::vector<std::vector<int64_t>> closed, open;
-        joinChains(st.second.second, closed, open);
+        joinChains(st.second, closed, open);
         for (auto *set : {&closed, &open})
             for (auto &c : *set) {
                 std::vector<Pt> pts;
@@ -891,7 +902,7 @@ static void placeLabels(nitroosm &o, const Doc &d) {
                     auto it = d.nodes.find(n);
                     if (it != d.nodes.end()) pts.push_back(project(it->second.lat, it->second.lon, o.frame));
                 }
-                if (pts.size() >= 2) chains.push_back({&st.first, st.second.first, Polyline(std::move(pts))});
+                if (pts.size() >= 2) chains.push_back({&st.first.first, s->rank, size, Polyline(std::move(pts))});
             }
     }
     std::sort(chains.begin(), chains.end(), [](const Chain &a, const Chain &b) {
@@ -899,10 +910,9 @@ static void placeLabels(nitroosm &o, const Doc &d) {
         if (a.line.length() != b.line.length()) return a.line.length() > b.line.length();
         return *a.name < *b.name;   // (a fixed order: the same placement every time)
     });
-    const float size = kLabelM;
-    const double spacing = 75 * kLabelM;   // (OSM Carto's: 750 pixels for 10 pixel text)
-    if (!readable(size)) return;
     for (const Chain &c : chains) {
+        const float size = c.size;
+        const double spacing = 75 * size;   // (OSM Carto's: 750 pixels for 10 pixel text)
         Shaped sh;
         if (!shape(*c.name, size, sh)) continue;
         double len = c.line.length(), need = sh.length + 2 * size;
