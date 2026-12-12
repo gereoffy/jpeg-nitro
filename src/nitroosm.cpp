@@ -881,11 +881,14 @@ const Style *classify(const Tags &t, bool closed, Layer *layer) {
         ditch = lineStyle(kWater, 0xffaad3df, 3);
     const Style *s = nullptr;
     const char *hw = t.get("highway");
-    if (yes(t.get("tunnel")) || layerOf(t) < 0) s = nullptr;
-    else if (closed && yes(t.get("building"))) s = &building;   // (a station's building too)
+    // (a layer below 0 with no tunnel tag is taken as under ground - an underpass, a garage, a car park - but not for
+    // water: a stream, a ditch or a pond at layer -1 is on the ground, its layer only says what crosses over it)
+    const bool below = layerOf(t) < 0;
+    if (yes(t.get("tunnel"))) s = nullptr;
+    else if (closed && yes(t.get("building"))) s = below ? nullptr : &building;   // (a station's building too)
     else if (t.get("railway") || t.get("public_transport")) s = nullptr;
     else if (hw) {
-        if (!strcmp(hw, "corridor") || (yes(t.get("covered")) && strcmp(hw, "pedestrian"))) s = nullptr;
+        if (below || !strcmp(hw, "corridor") || (yes(t.get("covered")) && strcmp(hw, "pedestrian"))) s = nullptr;
         else if (closed && t.is("area", "yes")) s = &pedestrianArea;
         else s = road(hw, t);
     } else if (const char *w = t.get("waterway")) {
@@ -895,6 +898,7 @@ const Style *classify(const Tags &t, bool closed, Layer *layer) {
         else if (!strcmp(w, "stream")) s = &stream;
         else if (!strcmp(w, "ditch") || !strcmp(w, "drain")) s = &ditch;
     } else if (closed && (t.is("natural", "water") || t.get("water") || t.is("landuse", "reservoir") || t.is("landuse", "basin"))) s = &waterArea;
+    else if (below) s = nullptr;
     else if (closed && (s = landcover(t))) {
     } else s = adminStyle(adminLevel(t));
     if (s && layer) *layer = s->layer;
