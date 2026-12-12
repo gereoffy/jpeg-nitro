@@ -1646,7 +1646,13 @@ static void placeLabels(nitroosm &o, const Doc &d) {
                 all = false;
         if (all && boxMiddle(nds, c)) places.push_back({c, r.tags.get("name"), size, placeText(r.tags)});
     }
-    std::stable_sort(places.begin(), places.end(), [](const Place &a, const Place &b) { return a.size > b.size; });
+    // (the larger first; among one size a fixed order, by name and place: which of two names that meet is kept did
+    // depend on the order nodeTags, a hash table, gives its nodes in - another on Linux than on macOS)
+    std::stable_sort(places.begin(), places.end(), [](const Place &a, const Place &b) {
+        if (a.size != b.size) return a.size > b.size;
+        if (a.name != b.name) return a.name < b.name;
+        return a.at.x != b.at.x ? a.at.x < b.at.x : a.at.y < b.at.y;
+    });
     size_t glyphs = 0;
     for (Place &p : places) {
         Shaped sh;
