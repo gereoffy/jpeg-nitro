@@ -100,13 +100,14 @@ class IdTable {
         for (size_t i = home(id);; i = (i + 1) & mask)
             if (slots[i].id == id || slots[i].id == kFree) return slots[i];
     }
-    void grow() {
-        std::vector<Slot> old(slots.empty() ? 1024 : 2 * slots.size(), Slot{kFree, V{}});
+    void resize(size_t n) {   // (to n slots, a power of two)
+        std::vector<Slot> old(n, Slot{kFree, V{}});
         old.swap(slots);
         shift = 64 - __builtin_ctzll(slots.size());
         for (Slot &o : old)
             if (o.id != kFree) slotOf(o.id) = std::move(o);
     }
+    void grow() { resize(slots.empty() ? 1024 : 2 * slots.size()); }
 
 public:
     const V *find(int64_t id) const {
@@ -127,6 +128,13 @@ public:
         return s.v;
     }
     size_t size() const { return used + hasFreeId; }
+    // Room for n values made at once. Growing there by doubling fills, and places every value again in, tables of twice
+    // the last one's size in all: a tenth of a PBF's loading.
+    void reserve(size_t n) {
+        size_t want = std::max<size_t>(slots.size(), 1024);
+        while (10 * n > 7 * want) want *= 2;
+        if (want > slots.size()) resize(want);
+    }
 };
 
 struct Doc;
@@ -689,6 +697,9 @@ bool readPbf(const char *data, size_t len, Doc &doc) {
     PbfBlock k;
     size_t unpacked = 0;
     bool header = false;
+    // (the nodes' table made at once for about as many as the file holds - a node for every 9 to 12 bytes of Geofabrik's
+    // and BBBike's extracts; with more it grows as before, with far fewer it is larger than it need be)
+    doc.nodes.reserve(len / 10);
     while (end - p >= 4) {
         uint32_t hl = (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3];
         p += 4;
@@ -739,6 +750,9 @@ bool readOsm(const char *data, size_t len, Doc &doc, size_t memoryMax = INT_MAX)
     // (libxml2 reading the file as it goes: up to 2 GB straight from memory, above that through feed, gzip'd through
     // gzFeed)
     const bool direct = !gz && len <= std::min(memoryMax, (size_t)INT_MAX);
+    // (the nodes' table made at once, as for a PBF: an export has a node for every 260 bytes or so, ways and all, a
+    // gzip'd one for every 26)
+    doc.nodes.reserve(len / (gz ? 25 : 250));
     r.ctxt = direct ? xmlNewSAXParserCtxt(&sax, &r)
                     : xmlCreateIOParserCtxt(&sax, &r, gz ? gzFeed : feed, nullptr, gz ? (void *)&g : (void *)&f, XML_CHAR_ENCODING_NONE);
     if (!r.ctxt) return false;
