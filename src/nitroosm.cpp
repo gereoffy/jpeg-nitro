@@ -63,11 +63,60 @@ struct Relation {
     Tags tags;
 };
 
+// Values by id in one array, open addressing (linear probing): no allocation for each of them (the 3.9 million nodes of
+// a 1 GB export, in an unordered_map, were a fifth of the reading and most of the freeing).
+template <class V>
+class IdTable {
+    struct Slot {
+        int64_t id;
+        V v;
+    };
+    static constexpr int64_t kFree = INT64_MIN;   // (an empty slot's id; a value with that id is kept aside)
+    std::vector<Slot> slots;                      // (a power of two of them, at most 70 % used)
+    size_t used = 0;
+    int shift = 64;
+    bool hasFreeId = false;
+    V freeIdValue{};
+    size_t home(int64_t id) const { return (size_t)(((uint64_t)id * 0x9E3779B97F4A7C15ull) >> shift); }
+    Slot &slotOf(int64_t id) {   // (its slot, or the empty one it goes in)
+        const size_t mask = slots.size() - 1;
+        for (size_t i = home(id);; i = (i + 1) & mask)
+            if (slots[i].id == id || slots[i].id == kFree) return slots[i];
+    }
+    void grow() {
+        std::vector<Slot> old(slots.empty() ? 1024 : 2 * slots.size(), Slot{kFree, V{}});
+        old.swap(slots);
+        shift = 64 - __builtin_ctzll(slots.size());
+        for (Slot &o : old)
+            if (o.id != kFree) slotOf(o.id) = std::move(o);
+    }
+
+public:
+    const V *find(int64_t id) const {
+        if (id == kFree) return hasFreeId ? &freeIdValue : nullptr;
+        if (slots.empty()) return nullptr;
+        const size_t mask = slots.size() - 1;
+        for (size_t i = home(id);; i = (i + 1) & mask) {
+            if (slots[i].id == id) return &slots[i].v;
+            if (slots[i].id == kFree) return nullptr;
+        }
+    }
+    bool count(int64_t id) const { return find(id) != nullptr; }
+    V &operator[](int64_t id) {   // (a value-initialised one if absent)
+        if (id == kFree) return hasFreeId = true, freeIdValue;
+        if (10 * (used + 1) > 7 * slots.size()) grow();
+        Slot &s = slotOf(id);
+        if (s.id == kFree) s.id = id, used++;
+        return s.v;
+    }
+    size_t size() const { return used + hasFreeId; }
+};
+
 struct Doc {
-    std::unordered_map<int64_t, LatLon> nodes;
+    IdTable<LatLon> nodes;
     std::unordered_map<int64_t, Tags> nodeTags;   // (the tagged nodes)
     std::vector<Way> ways;
-    std::unordered_map<int64_t, size_t> wayIndex;
+    IdTable<size_t> wayIndex;
     std::vector<Relation> rels;
     bool hasBounds = false;
     double minlat = 0, minlon = 0, maxlat = 0, maxlon = 0;   // (the union of the <bounds>)
@@ -75,34 +124,65 @@ struct Doc {
 
 // ---- reading: libxml2's SAX2 callbacks over the file in pieces (no tree: a 1 GB export's tree took 17 GB) ----
 
-// an element's attributes as SAX2 gives them: five pointers each (local name, prefix, URI, value, the value's end)
+// the attributes the reader uses and the elements it reads, by name; libxml2 gives every name from its dictionary, where
+// these are looked up once: compared by pointer
+enum Name { nId, nLat, nLon, nRef, nK, nV, nType, nRole, nAction, nVisible, nMinlat, nMinlon, nMaxlat, nMaxlon, kAttrNames,
+            nOsm = kAttrNames, nBounds, nNode, nWay, nRelation, nTag, nNd, nMember, kNames };
+const char *const kNameText[kNames] = {"id", "lat", "lon", "ref", "k", "v", "type", "role", "action", "visible", "minlat", "minlon", "maxlat", "maxlon",
+                                       "osm", "bounds", "node", "way", "relation", "tag", "nd", "member"};
+
+// an element's attributes, from one pass over what SAX2 gives (five pointers each: local name, prefix, URI, value,
+// the value's end): each value's first occurrence
 struct Attrs {
-    const xmlChar **a;
-    int n;
-    std::string get(const char *name) const {   // ("" when absent)
+    const char *b[kAttrNames] = {}, *e[kAttrNames] = {};
+    Attrs(const xmlChar *const *names, const xmlChar **a, int n) {
         for (int i = 0; i < n; i++)
-            if (!strcmp((const char *)a[5 * i], name)) return std::string((const char *)a[5 * i + 3], (const char *)a[5 * i + 4]);
-        return {};
+            for (int k = 0; k < kAttrNames; k++)
+                if (a[5 * i] == names[k]) {
+                    if (!b[k]) b[k] = (const char *)a[5 * i + 3], e[k] = (const char *)a[5 * i + 4];
+                    break;
+                }
     }
-    bool number(const char *name, double &out) const {
-        std::string s = get(name);
+    std::string str(int k) const { return b[k] ? std::string(b[k], e[k]) : std::string(); }   // ("" when absent)
+    bool is(int k, const char *text) const {
+        size_t n = strlen(text);
+        return b[k] && (size_t)(e[k] - b[k]) == n && !memcmp(b[k], text, n);
+    }
+    bool number(int k, double &out) const {
+        size_t n = b[k] ? e[k] - b[k] : 0;
+        char small[64];
+        std::string large;
+        const char *t = small;
+        if (n < sizeof small) memcpy(small, b[k], n), small[n] = 0;
+        else t = (large = str(k)).c_str();
         char *end;
-        double v = nn_strtod(s.c_str(), &end);
-        if (s.empty() || end == s.c_str() || !std::isfinite(v)) return false;
+        double v = nn_strtod(t, &end);
+        if (!n || end == t || !std::isfinite(v)) return false;
         out = v;
         return true;
     }
-    bool id(const char *name, int64_t &out) const {
-        std::string s = get(name);
-        char *end;
-        long long v = strtoll(s.c_str(), &end, 10);
-        if (s.empty() || end == s.c_str()) return false;
-        out = v;
+    bool id(int k, int64_t &out) const {   // (as strtoll reads it: white space, a sign, digits, clamped)
+        const char *p = b[k], *end = e[k];
+        if (!p) return false;
+        while (p < end && (*p == ' ' || (*p >= '\t' && *p <= '\r'))) p++;
+        bool neg = p < end && *p == '-';
+        if (p < end && (*p == '-' || *p == '+')) p++;
+        const char *digits = p;
+        uint64_t v = 0;
+        bool over = false;
+        for (; p < end && *p >= '0' && *p <= '9'; p++) {
+            if (v > (UINT64_MAX - 9) / 10) over = true;
+            else v = 10 * v + (uint64_t)(*p - '0');
+        }
+        if (p == digits) return false;
+        const uint64_t limit = neg ? (uint64_t)INT64_MAX + 1 : (uint64_t)INT64_MAX;
+        if (over || v > limit) v = limit;
+        out = neg ? (int64_t)(0 - v) : (int64_t)v;
         return true;
     }
     // JOSM marks what was deleted in it, history and Overpass answers what is gone: neither is drawn
-    bool gone() const { return get("action") == "delete" || get("visible") == "false"; }
-    bool latLon(LatLon &p) const { return number("lat", p.lat) && number("lon", p.lon) && fabs(p.lat) <= 90 && fabs(p.lon) <= 180; }
+    bool gone() const { return is(nAction, "delete") || is(nVisible, "false"); }
+    bool latLon(LatLon &p) const { return number(nLat, p.lat) && number(nLon, p.lon) && fabs(p.lat) <= 90 && fabs(p.lon) <= 180; }
 };
 
 // what the callbacks keep while the file goes by: the root's child being read (a node, way or relation) and, in a
@@ -110,12 +190,13 @@ struct Attrs {
 struct Reader {
     Doc &doc;
     xmlParserCtxtPtr ctxt = nullptr;
+    const xmlChar *names[kNames] = {};   // (kNameText in libxml2's dictionary)
     int depth = 0;                 // (of the element being read: the root 1, its children 2)
     bool osm = false, stopped = false;
     enum { kOther, kNode, kWay, kRelation } top = kOther;
     int64_t id = 0;
-    Tags tags;
-    Way way;
+    Tags tags;                     // (the element's, and its <nd> refs: kept between elements, copied out at their size)
+    std::vector<int64_t> nds;
     Relation rel;
     bool member = false;           // (a <member type="way"> of a way not read before: its <nd lat lon> are its points)
     Way geom;
@@ -125,11 +206,17 @@ struct Reader {
     int64_t nextId = INT64_MIN + 1;
 
     explicit Reader(Doc &d) : doc(d) {}
-    void startTop(const char *n, const Attrs &a) {
+    Tags takeTags() {
+        Tags t;
+        t.kv.reserve(tags.kv.size());
+        for (auto &kv : tags.kv) t.kv.push_back(std::move(kv));
+        return t;
+    }
+    void startTop(const xmlChar *n, const Attrs &a) {
         top = kOther;
-        if (!strcmp(n, "bounds")) {
+        if (n == names[nBounds]) {
             double s, w, nn, e;
-            if (!a.number("minlat", s) || !a.number("minlon", w) || !a.number("maxlat", nn) || !a.number("maxlon", e)) return;
+            if (!a.number(nMinlat, s) || !a.number(nMinlon, w) || !a.number(nMaxlat, nn) || !a.number(nMaxlon, e)) return;
             if (!(s < nn && w < e)) return;   // (empty, or across the date line: not a page)
             s = std::max(s, -90.0), nn = std::min(nn, 90.0), w = std::max(w, -180.0), e = std::min(e, 180.0);
             if (!doc.hasBounds) doc.minlat = s, doc.minlon = w, doc.maxlat = nn, doc.maxlon = e;
@@ -140,42 +227,42 @@ struct Reader {
             doc.hasBounds = true;
             return;
         }
-        if (a.gone() || !a.id("id", id)) return;
+        if (a.gone() || !a.id(nId, id)) return;
         tags.kv.clear();
-        if (!strcmp(n, "node")) {
+        if (n == names[nNode]) {
             LatLon p;
             if (!a.latLon(p)) return;
             doc.nodes[id] = p;
             top = kNode;
-        } else if (!strcmp(n, "way")) {
-            way = Way{id, {}, {}};
+        } else if (n == names[nWay]) {
+            nds.clear();
             top = kWay;
-        } else if (!strcmp(n, "relation")) {
+        } else if (n == names[nRelation]) {
             rel = Relation{id, {}, {}};
             top = kRelation;
         }
     }
-    void startChild(const char *n, const Attrs &a) {
+    void startChild(const xmlChar *n, const Attrs &a) {
         if (top == kOther) return;
-        if (!strcmp(n, "tag")) {
-            tags.kv.emplace_back(a.get("k"), a.get("v"));
+        if (n == names[nTag]) {
+            tags.kv.emplace_back(a.str(nK), a.str(nV));
             return;
         }
         int64_t ref;
         LatLon p;
-        if (top == kWay && !strcmp(n, "nd") && a.id("ref", ref)) {
-            way.nds.push_back(ref);
+        if (top == kWay && n == names[nNd] && a.id(nRef, ref)) {
+            nds.push_back(ref);
             if (a.latLon(p) && !doc.nodes.count(ref)) doc.nodes[ref] = p;   // (Overpass's "out geom": no <node>)
-        } else if (top == kRelation && !strcmp(n, "member") && a.id("ref", ref)) {
-            std::string t = a.get("type");
-            rel.members.push_back({t == "node" ? 'n' : t == "way" ? 'w' : t == "relation" ? 'r' : '?', ref, a.get("role")});
-            if (t == "node" && a.latLon(p) && !doc.nodes.count(ref)) doc.nodes[ref] = p;
-            if (t == "way" && !doc.wayIndex.count(ref)) member = true, geom = Way{ref, {}, {}};
+        } else if (top == kRelation && n == names[nMember] && a.id(nRef, ref)) {
+            char t = a.is(nType, "node") ? 'n' : a.is(nType, "way") ? 'w' : a.is(nType, "relation") ? 'r' : '?';
+            rel.members.push_back({t, ref, a.str(nRole)});
+            if (t == 'n' && a.latLon(p) && !doc.nodes.count(ref)) doc.nodes[ref] = p;
+            if (t == 'w' && !doc.wayIndex.count(ref)) member = true, geom = Way{ref, {}, {}};
         }
     }
-    void memberPoint(const char *n, const Attrs &a) {
+    void memberPoint(const xmlChar *n, const Attrs &a) {
         LatLon p;
-        if (!member || strcmp(n, "nd") || !a.latLon(p)) return;
+        if (!member || n != names[nNd] || !a.latLon(p)) return;
         auto key = std::make_pair(std::llround(p.lat * 1e7), std::llround(p.lon * 1e7));
         auto it = coordIds.find(key);
         int64_t nid = it != coordIds.end() ? it->second : (coordIds[key] = nextId++);
@@ -190,14 +277,13 @@ struct Reader {
         member = false;
     }
     void endTop() {
-        if (top == kNode && !tags.kv.empty()) doc.nodeTags[id] = std::move(tags);
-        if (top == kWay && !doc.wayIndex.count(way.id)) {   // (the first of two with one id)
-            way.tags = std::move(tags);
-            doc.wayIndex[way.id] = doc.ways.size();
-            doc.ways.push_back(std::move(way));
+        if (top == kNode && !tags.kv.empty()) doc.nodeTags[id] = takeTags();
+        if (top == kWay && !doc.wayIndex.count(id)) {   // (the first of two with one id)
+            doc.wayIndex[id] = doc.ways.size();
+            doc.ways.push_back(Way{id, std::vector<int64_t>(nds.begin(), nds.end()), takeTags()});
         }
         if (top == kRelation) {
-            rel.tags = std::move(tags);
+            rel.tags = takeTags();
             doc.rels.push_back(std::move(rel));
         }
         top = kOther;
@@ -207,17 +293,18 @@ struct Reader {
 void onStart(void *ctx, const xmlChar *name, const xmlChar *, const xmlChar *, int, const xmlChar **, int nAttrs, int,
              const xmlChar **attrs) {
     Reader &r = *(Reader *)ctx;
-    const char *n = (const char *)name;
     int d = ++r.depth;
     if (d == 1) {
-        r.osm = !strcmp(n, "osm");
+        r.osm = !strcmp((const char *)name, "osm");
         if (!r.osm) r.stopped = true, xmlStopParser(r.ctxt);
+        for (int k = 0; k < kNames; k++) r.names[k] = xmlDictLookup(r.ctxt->dict, (const xmlChar *)kNameText[k], -1);
         return;
     }
-    Attrs a{attrs, nAttrs};
-    if (d == 2) r.startTop(n, a);
-    else if (d == 3) r.startChild(n, a);
-    else if (d == 4) r.memberPoint(n, a);
+    if (d > 4) return;
+    Attrs a(r.names, attrs, nAttrs);
+    if (d == 2) r.startTop(name, a);
+    else if (d == 3) r.startChild(name, a);
+    else r.memberPoint(name, a);
 }
 void onEnd(void *ctx, const xmlChar *, const xmlChar *, const xmlChar *) {
     Reader &r = *(Reader *)ctx;
@@ -226,9 +313,23 @@ void onEnd(void *ctx, const xmlChar *, const xmlChar *, const xmlChar *) {
     else if (d == 2) r.endTop();
 }
 
+// (a file over 2 GB: handed to libxml2 a piece at a time, as it asks for more)
+struct Feed {
+    const char *p;
+    size_t left;
+};
+int feed(void *ctx, char *buf, int len) {
+    Feed &f = *(Feed *)ctx;
+    size_t n = std::min(f.left, (size_t)std::max(len, 0));
+    memcpy(buf, f.p, n);
+    f.p += n, f.left -= n;
+    return (int)n;
+}
+
 // The elements of an <osm> document. false: not one (its root is not <osm>). Read in libxml2's recovery: of a file
 // that does not parse whole, a cut-off one say, what it has up to the damage (the element cut off included).
-bool readOsm(const char *data, size_t len, Doc &doc) {
+// memoryMax: the largest file libxml2 reads straight from memory (its limit; the tests lower it to try the other way).
+bool readOsm(const char *data, size_t len, Doc &doc, size_t memoryMax = INT_MAX) {
     if (!len) return false;
     xmlSAXHandler sax;
     memset(&sax, 0, sizeof sax);
@@ -236,16 +337,16 @@ bool readOsm(const char *data, size_t len, Doc &doc) {
     sax.startElementNs = onStart;
     sax.endElementNs = onEnd;
     Reader r(doc);
-    size_t at = std::min<size_t>(len, 4);   // (the first bytes: the encoding)
-    r.ctxt = xmlCreatePushParserCtxt(&sax, &r, data, (int)at, nullptr);
+    const int opts = XML_PARSE_NONET | XML_PARSE_NOERROR | XML_PARSE_NOWARNING | XML_PARSE_HUGE | XML_PARSE_RECOVER;
+    Feed f{data, len};
+    // (libxml2 reading the file as it goes: up to 2 GB straight from memory, above that through feed)
+    const bool direct = len <= std::min(memoryMax, (size_t)INT_MAX);
+    r.ctxt = direct ? xmlNewSAXParserCtxt(&sax, &r) : xmlCreateIOParserCtxt(&sax, &r, feed, nullptr, &f, XML_CHAR_ENCODING_NONE);
     if (!r.ctxt) return false;
-    xmlCtxtUseOptions(r.ctxt, XML_PARSE_NONET | XML_PARSE_NOERROR | XML_PARSE_NOWARNING | XML_PARSE_HUGE | XML_PARSE_RECOVER);
-    for (;;) {   // (in pieces of 4 MB: a file over 2 GB too)
-        size_t n = std::min<size_t>(len - at, (size_t)1 << 22);
-        bool last = at + n == len;
-        xmlParseChunk(r.ctxt, data + at, (int)n, last);
-        at += n;
-        if (last || r.stopped) break;
+    if (direct) xmlCtxtReadMemory(r.ctxt, data, (int)len, nullptr, nullptr, opts);
+    else {
+        xmlCtxtUseOptions(r.ctxt, opts);
+        xmlParseDocument(r.ctxt);
     }
     xmlFreeParserCtxt(r.ctxt);
     if (!r.osm) return false;
@@ -620,8 +721,7 @@ bool closeAlongBounds(const std::vector<Pt> &chain, double w, double h, std::vec
 std::vector<std::vector<LatLon>> runs(const Doc &d, const std::vector<int64_t> &nds) {
     std::vector<std::vector<LatLon>> out(1);
     for (int64_t n : nds) {
-        auto it = d.nodes.find(n);
-        if (it != d.nodes.end()) out.back().push_back(it->second);
+        if (const LatLon *q = d.nodes.find(n)) out.back().push_back(*q);
         else if (!out.back().empty()) out.emplace_back();
     }
     if (out.back().empty()) out.pop_back();
@@ -764,8 +864,7 @@ static void addFeature(nitroosm &o, const Feature &f) {
 static std::vector<LatLon> points(const Doc &d, const std::vector<int64_t> &nds) {
     std::vector<LatLon> out;
     for (int64_t n : nds) {
-        auto it = d.nodes.find(n);
-        if (it != d.nodes.end()) out.push_back(it->second);
+        if (const LatLon *q = d.nodes.find(n)) out.push_back(*q);
     }
     return out;
 }
@@ -803,9 +902,9 @@ static void features(const Doc &d, std::vector<Feature> &out) {
         if (!f.lines.empty()) out.push_back(std::move(f));
     }
     for (const auto &b : boundary) {
-        auto it = d.wayIndex.find(b.first);
-        if (it == d.wayIndex.end()) continue;
-        Feature f{adminStyle(b.second), 0, false, runs(d, d.ways[it->second].nds), {}, {}, 0};
+        const size_t *it = d.wayIndex.find(b.first);
+        if (!it) continue;
+        Feature f{adminStyle(b.second), 0, false, runs(d, d.ways[*it].nds), {}, {}, 0};
         if (!f.lines.empty()) out.push_back(std::move(f));
     }
     // multipolygons: their member ways joined into rings, filled even-odd (a courtyard a hole whatever its role)
@@ -820,7 +919,7 @@ static void features(const Doc &d, std::vector<Feature> &out) {
         if (!s && !ways.empty()) {   // (an old-style one: the tags on its outer way)
             for (const Member &m : r.members)
                 if (m.type == 'w' && m.role == "outer" && d.wayIndex.count(m.ref)) {
-                    Tags o = d.ways[d.wayIndex.at(m.ref)].tags;
+                    Tags o = d.ways[*d.wayIndex.find(m.ref)].tags;
                     o.kv.emplace_back("area", "yes");
                     s = classify(o, true, nullptr);
                     break;
@@ -828,7 +927,7 @@ static void features(const Doc &d, std::vector<Feature> &out) {
         }
         if (!s || !s->area || ways.empty()) continue;
         std::vector<std::vector<int64_t>> pieces, closed, open;
-        for (int64_t w : ways) pieces.push_back(d.ways[d.wayIndex.at(w)].nds);
+        for (int64_t w : ways) pieces.push_back(d.ways[*d.wayIndex.find(w)].nds);
         joinChains(std::move(pieces), closed, open);
         Feature f{s, layerOf(r.tags), false, {}, {}, {}, 0};
         if ((f.nameKind = areaNameKind(r.tags))) f.name = r.tags.get("name");
@@ -1026,15 +1125,15 @@ static void placeLabels(nitroosm &o, const Doc &d) {
     std::vector<Place> places;
     for (const auto &n : d.nodeTags) {
         float size;
-        auto it = d.nodes.find(n.first);
-        if (it != d.nodes.end() && placeKind(n.second, &size)) places.push_back({project(it->second.lat, it->second.lon, o.frame), n.second.get("name"), size, placeText(n.second)});
+        const LatLon *q = d.nodes.find(n.first);
+        if (q && placeKind(n.second, &size)) places.push_back({project(q->lat, q->lon, o.frame), n.second.get("name"), size, placeText(n.second)});
     }
     auto boxMiddle = [&](const std::vector<int64_t> &nds, Pt &c) {
         double x0 = 1e30, y0 = 1e30, x1 = -1e30, y1 = -1e30;
         for (int64_t n : nds) {
-            auto it = d.nodes.find(n);
-            if (it == d.nodes.end()) continue;
-            Pt p = project(it->second.lat, it->second.lon, o.frame);
+            const LatLon *q = d.nodes.find(n);
+            if (!q) continue;
+            Pt p = project(q->lat, q->lon, o.frame);
             x0 = std::min(x0, p.x), y0 = std::min(y0, p.y), x1 = std::max(x1, p.x), y1 = std::max(y1, p.y);
         }
         c = {(x0 + x1) / 2, (y0 + y1) / 2};
@@ -1054,7 +1153,7 @@ static void placeLabels(nitroosm &o, const Doc &d) {
         const LatLon *mark = nullptr;
         for (const char *role : {"label", "admin_centre"})
             for (const Member &m : r.members)
-                if (!mark && m.type == 'n' && m.role == role && d.nodes.count(m.ref)) mark = &d.nodes.at(m.ref);
+                if (!mark && m.type == 'n' && m.role == role && d.nodes.count(m.ref)) mark = d.nodes.find(m.ref);
         if (mark) {
             places.push_back({project(mark->lat, mark->lon, o.frame), r.tags.get("name"), size, placeText(r.tags)});
             continue;
@@ -1063,7 +1162,7 @@ static void placeLabels(nitroosm &o, const Doc &d) {
         bool all = true;
         for (const Member &m : r.members)
             if (m.type == 'w' && d.wayIndex.count(m.ref)) {
-                const auto &v = d.ways[d.wayIndex.at(m.ref)].nds;
+                const auto &v = d.ways[*d.wayIndex.find(m.ref)].nds;
                 nds.insert(nds.end(), v.begin(), v.end());
             } else if (m.type == 'w')
                 all = false;
@@ -1145,8 +1244,7 @@ static void placeLabels(nitroosm &o, const Doc &d) {
             for (auto &c : *set) {
                 std::vector<Pt> pts;
                 for (int64_t n : c) {
-                    auto it = d.nodes.find(n);
-                    if (it != d.nodes.end()) pts.push_back(project(it->second.lat, it->second.lon, o.frame));
+                    if (const LatLon *q = d.nodes.find(n)) pts.push_back(project(q->lat, q->lon, o.frame));
                 }
                 if (pts.size() >= 2) chains.push_back({&st.first.first, s->rank, size, Polyline(std::move(pts))});
             }
