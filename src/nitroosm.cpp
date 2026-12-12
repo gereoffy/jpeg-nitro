@@ -378,7 +378,10 @@ bool readOsm(const char *data, size_t len, Doc &doc, size_t memoryMax = INT_MAX)
     sax.startElementNs = onStart;
     sax.endElementNs = onEnd;
     Reader r(doc);
-    const int opts = XML_PARSE_NONET | XML_PARSE_NOERROR | XML_PARSE_NOWARNING | XML_PARSE_HUGE | XML_PARSE_RECOVER;
+    // (NOENT: an attribute's &amp; as "&", not libxml2's "&#38;", left for a tree builder to undo; NO_XXE: no external
+    // entity loaded)
+    const int opts = XML_PARSE_NONET | XML_PARSE_NOERROR | XML_PARSE_NOWARNING | XML_PARSE_HUGE | XML_PARSE_RECOVER | XML_PARSE_NOENT |
+                     XML_PARSE_NO_XXE;
     Feed f{data, len};
     const bool gz = len >= 3 && (uint8_t)data[0] == 0x1f && (uint8_t)data[1] == 0x8b && data[2] == 8;
     GzFeed g(data, gz ? len : 0);
