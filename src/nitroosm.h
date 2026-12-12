@@ -18,7 +18,8 @@ extern "C" {
 
 typedef struct nitroosm nitroosm;
 
-// NULL if it is not OpenStreetMap data or nothing in it is drawn.
+// data: the .osm file, or it gzip'd (.osm.gz: unpacked as it is read, never whole). NULL if it is not OpenStreetMap
+// data or nothing in it is drawn.
 nitroosm *nitroosm_load(const void *data, size_t len);
 void nitroosm_free(nitroosm *osm);
 

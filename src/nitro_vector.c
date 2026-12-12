@@ -26,7 +26,7 @@
 const char *const nv_vector_exts[] = {
 #ifdef NV_VECTOR   // (the library built with the readers: NITROVEC = 1)
     "svg", "svgz", "dxf", "dwg", "wmf", "emf", "wmz", "emz", "cdr", "cmx", "vsd", "vsdx", "vsdm", "vdx", "vst", "vstx", "vstm", "vtx", "vss", "vssx", "vssm", "vsx",
-    "drawio", "dio", "osm", "pdf", "ai", "ttf", "otf", "ttc", "otc", "woff", "woff2", "eot", "pfb", "pfa", "djvu", "djv",
+    "drawio", "dio", "osm", "osm.gz", "pdf", "ai", "ttf", "otf", "ttc", "otc", "woff", "woff2", "eot", "pfb", "pfa", "djvu", "djv",
 #endif
     NULL};
 
@@ -156,6 +156,23 @@ static int osm_text(const uint8_t *p, size_t len) {
         if (!memcmp(p + i, "<osm", 4) && (p[i + 4] == ' ' || p[i + 4] == '>' || p[i + 4] == '\n' || p[i + 4] == '\r' || p[i + 4] == '\t')) return 1;
     return 0;
 }
+// A gzip'd OpenStreetMap file (.osm.gz, as BBBike hands them out): by its name, or by the first bytes it unpacks to.
+// It goes to nitroosm as it is, which unpacks it as it reads (whole, it could be gigabytes).
+static int osm_gzip(const char *name, const uint8_t *p, size_t len) {
+    static const char *const osm_gz[] = {"osm.gz", NULL};
+    if (len < 18 || p[0] != 0x1f || p[1] != 0x8b || p[2] != 8) return 0;
+    if (nv_has_ext(name, osm_gz)) return 1;
+    uint8_t head[1024];
+    z_stream z;
+    memset(&z, 0, sizeof z);
+    if (inflateInit2(&z, 15 + 16) != Z_OK) return 0;
+    z.next_in = (Bytef *)p, z.avail_in = (uInt)(len < 65536 ? len : 65536);
+    z.next_out = head, z.avail_out = sizeof head;
+    inflate(&z, Z_NO_FLUSH);
+    size_t n = sizeof head - z.avail_out;
+    inflateEnd(&z);
+    return osm_text(head, n);
+}
 static unsigned u16le(const uint8_t *p) { return p[0] | p[1] << 8; }
 static int metafile(const uint8_t *p, size_t len) {   // EMF: its header record; WMF: the placeable or the plain header
     if (len >= 44 && !memcmp(p, "\1\0\0\0", 4) && !memcmp(p + 40, " EMF", 4)) return 1;
@@ -234,9 +251,10 @@ NvVector *nv_vector_open(const char *name, const void *data, size_t len) {
     v->background = atomic_load(&g_background);
 #ifdef NV_VECTOR
     const uint8_t *p = data;
-    // a gzip'd drawing: what is in it (the readers copy what they keep: it is freed below)
+    // a gzip'd drawing: what is in it (the readers copy what they keep: it is freed below); an OpenStreetMap one as it is
+    const int osm_gz = osm_gzip(name, p, len);
     size_t plain_len = 0;
-    uint8_t *plain = gunzip(p, len, &plain_len);
+    uint8_t *plain = osm_gz ? NULL : gunzip(p, len, &plain_len);
     if (plain) data = p = plain, len = plain_len;
     size_t head = len < 1024 ? len : 1024;   // (the part where the text formats' and PDF's marks are looked for)
     static const char *const dio_exts[] = {"drawio", "dio", NULL};   // (before SVG: its text starts with '<' too)
@@ -249,7 +267,7 @@ NvVector *nv_vector_open(const char *name, const void *data, size_t len) {
         v->mode = NV_MODE_DRAWIO;
     }
     static const char *const osm_exts[] = {"osm", NULL};   // (before SVG too)
-    if (!v->doc && (nv_has_ext(name, osm_exts) || osm_text(p, len)) && (v->doc = nitroosm_load(data, len))) {
+    if (!v->doc && (osm_gz || nv_has_ext(name, osm_exts) || osm_text(p, len)) && (v->doc = nitroosm_load(data, len))) {
         nitroosm_set_background(v->doc, v->background);
         v->render = osm_render;
         v->size = osm_size;

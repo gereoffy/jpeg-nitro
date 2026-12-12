@@ -2099,10 +2099,15 @@ static const wchar_t *assoc_ext(int i) {   // the i-th of them, NULL past the la
     static wchar_t w[16];
     int n = 0;
     while (nv_image_exts[n]) n++;
-    const char *e = i < n ? nv_image_exts[i] : nv_vector_exts[i - n];
-    if (!e) return NULL;
-    swfmt(w, 16, L".%hs", e);
-    return w;
+    for (int k = 0, seen = 0;; k++) {
+        const char *e = k < n ? nv_image_exts[k] : nv_vector_exts[k - n];
+        if (!e) return NULL;
+        if (strchr(e, '.')) continue;   // (osm.gz: Windows goes by the last extension, and not every .gz is a map)
+        if (seen++ == i) {
+            swfmt(w, 16, L".%hs", e);
+            return w;
+        }
+    }
 }
 #define PROGID L"NitroView.Image"
 

@@ -9,6 +9,7 @@
 
 #include <libxml/parser.h>
 #include <plutovg.h>
+#include <zlib.h>
 
 #include <algorithm>
 #include <climits>
@@ -120,6 +121,7 @@ struct Doc {
     std::vector<Relation> rels;
     bool hasBounds = false;
     double minlat = 0, minlon = 0, maxlat = 0, maxlon = 0;   // (the union of the <bounds>)
+    size_t xmlBytes = 0;                                     // (the XML read: a gzip'd file's unpacked size)
 };
 
 // ---- reading: libxml2's SAX2 callbacks over the file in pieces (no tree: a 1 GB export's tree took 17 GB) ----
@@ -326,8 +328,47 @@ int feed(void *ctx, char *buf, int len) {
     return (int)n;
 }
 
-// The elements of an <osm> document. false: not one (its root is not <osm>). Read in libxml2's recovery: of a file
-// that does not parse whole, a cut-off one say, what it has up to the damage (the element cut off included).
+// (a gzip'd file, .osm.gz: unpacked a piece at a time as libxml2 asks for more, never whole; gzip members one after
+// another read as one; damage or the file's end ends the input, what unpacked before it is read)
+struct GzFeed {
+    z_stream z{};
+    bool ok = false, done = false;
+    const char *p;    // (the input not yet given to zlib)
+    size_t left;
+    size_t out = 0;   // (unpacked so far)
+    GzFeed(const char *data, size_t len) : p(data), left(len) { ok = inflateInit2(&z, 15 + 16) == Z_OK; }
+    ~GzFeed() {
+        if (ok) inflateEnd(&z);
+    }
+    void refill() {   // (zlib takes at most 4 GB at once)
+        if (z.avail_in || !left) return;
+        size_t n = std::min(left, (size_t)1 << 30);
+        z.next_in = (Bytef *)p, z.avail_in = (uInt)n;
+        p += n, left -= n;
+    }
+};
+int gzFeed(void *ctx, char *buf, int len) {
+    GzFeed &g = *(GzFeed *)ctx;
+    if (!g.ok || g.done || len <= 0) return 0;
+    g.z.next_out = (Bytef *)buf, g.z.avail_out = (uInt)len;
+    while (g.z.avail_out == (uInt)len) {   // (until something unpacked, or the end)
+        g.refill();
+        int rc = inflate(&g.z, Z_NO_FLUSH);
+        if (rc == Z_STREAM_END) {
+            g.refill();
+            if (g.z.avail_in >= 2 && g.z.next_in[0] == 0x1f && g.z.next_in[1] == 0x8b && inflateReset(&g.z) == Z_OK) continue;
+            g.done = true;
+        } else if (rc != Z_OK) g.done = true;   // (damaged, or cut off: Z_BUF_ERROR with nothing left to give)
+        if (g.done) break;
+    }
+    int n = len - (int)g.z.avail_out;
+    g.out += (size_t)n;
+    return n;
+}
+
+// The elements of an <osm> document, or of one gzip'd. false: not one (its root is not <osm>). Read in libxml2's
+// recovery: of a file that does not parse whole, a cut-off one say, what it has up to the damage (the element cut off
+// included).
 // memoryMax: the largest file libxml2 reads straight from memory (its limit; the tests lower it to try the other way).
 bool readOsm(const char *data, size_t len, Doc &doc, size_t memoryMax = INT_MAX) {
     if (!len) return false;
@@ -339,9 +380,13 @@ bool readOsm(const char *data, size_t len, Doc &doc, size_t memoryMax = INT_MAX)
     Reader r(doc);
     const int opts = XML_PARSE_NONET | XML_PARSE_NOERROR | XML_PARSE_NOWARNING | XML_PARSE_HUGE | XML_PARSE_RECOVER;
     Feed f{data, len};
-    // (libxml2 reading the file as it goes: up to 2 GB straight from memory, above that through feed)
-    const bool direct = len <= std::min(memoryMax, (size_t)INT_MAX);
-    r.ctxt = direct ? xmlNewSAXParserCtxt(&sax, &r) : xmlCreateIOParserCtxt(&sax, &r, feed, nullptr, &f, XML_CHAR_ENCODING_NONE);
+    const bool gz = len >= 3 && (uint8_t)data[0] == 0x1f && (uint8_t)data[1] == 0x8b && data[2] == 8;
+    GzFeed g(data, gz ? len : 0);
+    // (libxml2 reading the file as it goes: up to 2 GB straight from memory, above that through feed, gzip'd through
+    // gzFeed)
+    const bool direct = !gz && len <= std::min(memoryMax, (size_t)INT_MAX);
+    r.ctxt = direct ? xmlNewSAXParserCtxt(&sax, &r)
+                    : xmlCreateIOParserCtxt(&sax, &r, gz ? gzFeed : feed, nullptr, gz ? (void *)&g : (void *)&f, XML_CHAR_ENCODING_NONE);
     if (!r.ctxt) return false;
     if (direct) xmlCtxtReadMemory(r.ctxt, data, (int)len, nullptr, nullptr, opts);
     else {
@@ -349,6 +394,7 @@ bool readOsm(const char *data, size_t len, Doc &doc, size_t memoryMax = INT_MAX)
         xmlParseDocument(r.ctxt);
     }
     xmlFreeParserCtxt(r.ctxt);
+    doc.xmlBytes = gz ? g.out : len;
     if (!r.osm) return false;
     if (r.depth >= 3) r.endChild();   // (cut off inside them)
     if (r.depth >= 2) r.endTop();
@@ -1331,7 +1377,7 @@ static nitroosm *load(const void *data, size_t len) {
                 }
     }
     std::unique_ptr<nitroosm> o(new nitroosm);
-    o->maxGlyphs = glyphBudget(len);
+    o->maxGlyphs = glyphBudget(doc.xmlBytes);   // (a gzip'd file: the unpacked size)
     o->frame = frameOf(minlat, minlon, maxlat, maxlon, &o->w, &o->h);
     if (!(o->w > 0 && o->h > 0 && std::isfinite(o->w) && std::isfinite(o->h))) return nullptr;
     for (const Feature &f : fs) addFeature(*o, f);

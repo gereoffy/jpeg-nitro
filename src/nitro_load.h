@@ -20,7 +20,8 @@ extern "C" {
 // dot. (The vector drawings, SVG, DXF, WMF / EMF, CorelDRAW, Visio, PDF and font files, are nitro_vector's: nv_vector_exts.)
 extern const char *const nv_image_exts[];
 
-// Is path's extension (case-insensitively) one of exts (NULL-terminated, without the dot)?
+// Does path's last component end (case-insensitively) with a dot and one of exts (NULL-terminated, without the
+// dot)? An extension of two parts too: "osm.gz".
 int nv_has_ext(const char *path, const char *const *exts);
 // ... one of nv_image_exts?
 int nv_is_image_name(const char *path);

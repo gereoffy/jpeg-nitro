@@ -25,7 +25,8 @@ extern "C" {
 #endif
 
 // The file extensions of the drawings this build opens (NULL-terminated, lower case, without
-// the dot): what a viewer opens from a folder beside nv_image_exts, and lists in its file dialog.
+// the dot; "osm.gz" of two parts, never registered as a file type): what a viewer opens from a
+// folder beside nv_image_exts, and lists in its file dialog.
 extern const char *const nv_vector_exts[];
 // Their formats for a message ("SVG, DXF / DWG, WMF / EMF, CorelDRAW, Visio, draw.io, OpenStreetMap ..."; "" with
 // none) and their MIME types, each followed by ';' (a desktop file's MimeType list; "" with none).

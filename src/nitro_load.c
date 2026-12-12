@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
+#include <wchar.h>
 #include <windows.h>
 #endif
 
@@ -34,23 +35,17 @@ const char *const nv_image_exts[] = {"jpg", "jpeg", "jpe", "jfif", "png", "heic"
 
 static int lower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 
-// the extension (after the last dot of the last path component), NULL if there is none
-static const char *extension(const char *path) {
-    const char *name = path, *dot = NULL;
-    for (const char *c = path; *c; c++) {
-        if (*c == '/' || *c == '\\') name = c + 1;
-    }
-    for (const char *c = name; *c; c++)
-        if (*c == '.') dot = c;
-    return dot ? dot + 1 : NULL;
-}
-
+// (an extension: the end of the path's last component after a dot, so one of two parts too, "osm.gz")
 int nv_has_ext(const char *path, const char *const *exts) {
-    const char *e = extension(path);
-    if (!e) return 0;
+    const char *name = path;
+    for (const char *c = path; *c; c++)
+        if (*c == '/' || *c == '\\') name = c + 1;
+    size_t n = strlen(name);
     for (int i = 0; exts[i]; i++) {
-        const char *a = e, *b = exts[i];
-        while (*a && *b && lower((unsigned char)*a) == lower((unsigned char)*b)) a++, b++;
+        size_t k = strlen(exts[i]);
+        if (n < k + 1 || name[n - k - 1] != '.') continue;
+        const char *a = name + n - k, *b = exts[i];
+        while (*a && lower((unsigned char)*a) == lower((unsigned char)*b)) a++, b++;
         if (!*a && !*b) return 1;
     }
     return 0;
@@ -60,14 +55,14 @@ int nv_is_image_name(const char *path) { return nv_has_ext(path, nv_image_exts);
 
 #ifdef _WIN32
 int nv_has_ext_w(const wchar_t *path, const char *const *exts) {
-    const wchar_t *name = path, *dot = NULL;
+    const wchar_t *name = path;
     for (const wchar_t *c = path; *c; c++)
         if (*c == L'/' || *c == L'\\') name = c + 1;
-    for (const wchar_t *c = name; *c; c++)
-        if (*c == L'.') dot = c;
-    if (!dot) return 0;
+    size_t n = wcslen(name);
     for (int i = 0; exts[i]; i++) {
-        const wchar_t *a = dot + 1;
+        size_t k = strlen(exts[i]);
+        if (n < k + 1 || name[n - k - 1] != L'.') continue;
+        const wchar_t *a = name + n - k;
         const char *b = exts[i];
         while (*a && *b && *a < 128 && lower((int)*a) == (int)*b) a++, b++;
         if (!*a && !*b) return 1;
