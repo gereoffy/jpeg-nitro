@@ -395,6 +395,25 @@ struct Feature {
     bool bridge;
     std::vector<std::vector<LatLon>> lines;
     std::vector<std::vector<LatLon>> open;
+    std::string name;   // (an area whose name is written in it: a square's, a park's, a water's)
+    int nameKind = 0;   // (AreaName's kinds)
+};
+
+// The kinds of area whose name is written in it (OSM Carto's: their text colours): 0 none.
+enum { kNameNone, kNameSquare, kNamePark, kNameWater };
+int areaNameKind(const Tags &t) {
+    if (!t.get("name") || !*t.get("name")) return kNameNone;
+    if (t.is("natural", "water") || t.get("water") || t.is("waterway", "riverbank") || t.is("landuse", "reservoir") || t.is("landuse", "basin")) return kNameWater;
+    if (t.is("leisure", "park") || t.is("leisure", "garden") || t.is("landuse", "forest") || t.is("natural", "wood")) return kNamePark;
+    if (t.is("highway", "pedestrian")) return kNameSquare;
+    return kNameNone;
+}
+// a named area's rings on the page (in page metres), for its name to be placed in
+struct AreaName {
+    std::string name;
+    int kind;
+    std::vector<std::vector<Pt>> rings;
+    double size;   // (its box's area: the larger first)
 };
 
 // Ways' node lists joined end to end (either way round) where their ends meet: the rings that close, and the chains
@@ -587,6 +606,7 @@ struct nitroosm {
     uint32_t paper = 0xfff2efe9;   // (OSM Carto's land colour)
     std::vector<Item> items;       // (in drawing order)
     std::vector<Label> labels;     // (placed at load: drawn over the items when large enough to read)
+    std::vector<AreaName> areaNames;   // (while loading: the named areas, for placeLabels)
 };
 
 // metres on the ground per zoom 17 pixel: Web Mercator's zoom 17 pixel, times the page's k
@@ -603,7 +623,9 @@ static void addItem(nitroosm &o, Item it) {
 static void addFeature(nitroosm &o, const Feature &f) {
     const Style &s = *f.style;
     Path path = newPath();
+    std::vector<std::vector<Pt>> named;   // (a named area's rings)
     auto add = [&](const std::vector<Pt> &pts) {
+        if (f.nameKind) named.push_back(pts);
         for (size_t i = 0; i < pts.size(); i++) {
             if (i) plutovg_path_line_to(path.get(), (float)pts[i].x, (float)pts[i].y);
             else plutovg_path_move_to(path.get(), (float)pts[i].x, (float)pts[i].y);
@@ -626,6 +648,11 @@ static void addFeature(nitroosm &o, const Feature &f) {
             for (const auto &r : rings) add(r);
     }
     if (plutovg_path_get_elements(path.get(), nullptr) == 0) return;
+    if (!named.empty()) {
+        plutovg_rect_t r;
+        plutovg_path_extents(path.get(), &r, false);
+        o.areaNames.push_back({f.name, f.nameKind, std::move(named), (double)r.w * r.h});
+    }
     float px = z17(o);
     Item base;
     base.path = path;
@@ -702,7 +729,8 @@ static void features(const Doc &d, std::vector<Feature> &out) {
         const Style *s = classify(w.tags, closed, nullptr);
         if (s && s->layer == kBoundary) continue;   // (below, once)
         if (!s) continue;
-        Feature f{s, layerOf(w.tags), yes(w.tags.get("bridge")), runs(d, w.nds)};
+        Feature f{s, layerOf(w.tags), yes(w.tags.get("bridge")), runs(d, w.nds), {}, {}, 0};
+        if (s->area && (f.nameKind = areaNameKind(w.tags))) f.name = w.tags.get("name");
         if (s->area && f.lines.size() > 1) {   // (an area with nodes missing: its points that are there, one ring)
             std::vector<LatLon> all;
             for (auto &r : f.lines) all.insert(all.end(), r.begin(), r.end());
@@ -715,7 +743,7 @@ static void features(const Doc &d, std::vector<Feature> &out) {
     for (const auto &b : boundary) {
         auto it = d.wayIndex.find(b.first);
         if (it == d.wayIndex.end()) continue;
-        Feature f{adminStyle(b.second), 0, false, runs(d, d.ways[it->second].nds), {}};
+        Feature f{adminStyle(b.second), 0, false, runs(d, d.ways[it->second].nds), {}, {}, 0};
         if (!f.lines.empty()) out.push_back(std::move(f));
     }
     // multipolygons: their member ways joined into rings, filled even-odd (a courtyard a hole whatever its role)
@@ -740,7 +768,8 @@ static void features(const Doc &d, std::vector<Feature> &out) {
         std::vector<std::vector<int64_t>> pieces, closed, open;
         for (int64_t w : ways) pieces.push_back(d.ways[d.wayIndex.at(w)].nds);
         joinChains(std::move(pieces), closed, open);
-        Feature f{s, layerOf(r.tags), false, {}, {}};
+        Feature f{s, layerOf(r.tags), false, {}, {}, {}, 0};
+        if ((f.nameKind = areaNameKind(r.tags))) f.name = r.tags.get("name");
         for (auto &c : closed) {
             std::vector<LatLon> ring = points(d, c);
             if (ring.size() >= 3) f.lines.push_back(std::move(ring));
@@ -808,14 +837,14 @@ struct Shaped {
     std::vector<float> adv;
     float length = 0;
 };
-bool shape(const std::string &name, float size, Shaped &out) {   // (caller holds nf_lock)
-    plutovg_font_face_t *base = nf_find_face("Noto Sans", 400, false);
+bool shape(const std::string &name, float size, Shaped &out, bool italic = false) {   // (caller holds nf_lock)
+    plutovg_font_face_t *base = nf_find_face("Noto Sans", 400, italic);
     if (!base) return false;
     for (size_t i = 0; i < name.size();) {
         uint32_t cp = nf_utf8_next(name, i);
         plutovg_font_face_t *f = base;
         if (cp != ' ' && !nf_has_glyph(base, cp))
-            if (plutovg_font_face_t *g = nf_find_glyph_face("Noto Sans", 400, false, cp)) f = g;
+            if (plutovg_font_face_t *g = nf_find_glyph_face("Noto Sans", 400, italic, cp)) f = g;
         float a = 0;
         plutovg_font_face_get_glyph_metrics(f, size, cp, &a, nullptr, nullptr);
         out.cps.push_back(cp), out.faces.push_back(f), out.adv.push_back(a);
@@ -862,15 +891,43 @@ void outline(Label &l) {   // (caller holds nf_lock)
 // the names of places: city .. square, at a node or an area's middle, horizontal; size: their size to a residential
 // street's names
 const char *placeKind(const Tags &t, float *size) {
-    static const char *const big[] = {"city", "town", "village", "suburb", "quarter", "borough"};
-    static const char *const small[] = {"neighbourhood", "square", "locality", "city_block", "hamlet", "isolated_dwelling"};
+    static const struct {
+        const char *kind;
+        float size;
+    } table[] = {{"city", 5}, {"town", 4}, {"borough", 3}, {"suburb", 3}, {"village", 3}, {"quarter", 2.5f}, {"neighbourhood", 2},
+                 {"square", 1.2f}, {"locality", 1.2f}, {"city_block", 1.2f}, {"hamlet", 1.5f}, {"isolated_dwelling", 1.2f}};
     const char *p = t.get("place");
     if (!p || !t.get("name")) return nullptr;
-    for (const char *k : big)
-        if (!strcmp(p, k)) return *size = 1.5f, p;
-    for (const char *k : small)
-        if (!strcmp(p, k)) return *size = 1.2f, p;
+    for (const auto &e : table)
+        if (!strcmp(p, e.kind)) return *size = e.size, p;
     return nullptr;
+}
+
+// The point of an area's rings (even-odd) on the page farthest from their edges, on a 16 x 16 grid over the part of
+// their box on the page: where its name goes. false: no grid point is in it.
+bool areaPoint(const std::vector<std::vector<Pt>> &rings, double w, double h, Pt &best, double &dist) {
+    double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
+    for (const auto &r : rings)
+        for (const Pt &p : r) x0 = std::min(x0, p.x), y0 = std::min(y0, p.y), x1 = std::max(x1, p.x), y1 = std::max(y1, p.y);
+    x0 = std::max(x0, 0.0), y0 = std::max(y0, 0.0), x1 = std::min(x1, w), y1 = std::min(y1, h);
+    if (!(x0 < x1 && y0 < y1)) return false;
+    dist = -1;
+    for (int i = 0; i < 16; i++)
+        for (int j = 0; j < 16; j++) {
+            Pt q{x0 + (x1 - x0) * (i + 0.5) / 16, y0 + (y1 - y0) * (j + 0.5) / 16};
+            bool in = false;
+            double d = std::min(std::min(q.x, w - q.x), std::min(q.y, h - q.y));   // (the page's edge too)
+            for (const auto &r : rings)
+                for (size_t k = 0, n = r.size(); k < n; k++) {
+                    const Pt &a = r[k], &b = r[(k + 1) % n];
+                    if ((a.y > q.y) != (b.y > q.y) && q.x < a.x + (q.y - a.y) * (b.x - a.x) / (b.y - a.y)) in = !in;
+                    double dx = b.x - a.x, dy = b.y - a.y, l = dx * dx + dy * dy;
+                    double t = l > 0 ? std::max(0.0, std::min(1.0, ((q.x - a.x) * dx + (q.y - a.y) * dy) / l)) : 0;
+                    d = std::min(d, std::hypot(q.x - a.x - t * dx, q.y - a.y - t * dy));
+                }
+            if (in && d > dist) best = q, dist = d;
+        }
+    return dist >= 0;
 }
 
 }   // namespace
@@ -959,6 +1016,35 @@ static void placeLabels(nitroosm &o, const Doc &d) {
         glyphs += l.glyphs.size();
         o.labels.push_back(std::move(l));
     }
+    // the names of squares, parks and waters, in them (water first, then the larger): horizontal, where the area is
+    // widest from its edges; left out if the name is wider than the area's part on the page or the area too narrow
+    std::stable_sort(o.areaNames.begin(), o.areaNames.end(), [](const AreaName &a, const AreaName &b) {
+        if ((a.kind == kNameWater) != (b.kind == kNameWater)) return a.kind == kNameWater;
+        return a.size > b.size;
+    });
+    for (const AreaName &a : o.areaNames) {
+        if (glyphs >= kMaxGlyphs) break;
+        float size = (a.kind == kNameWater ? 1.5f : 1.2f) * base;
+        Pt at;
+        double room;
+        Shaped sh;
+        if (!readable(size) || !areaPoint(a.rings, o.w, o.h, at, room) || room < 0.6 * size || !shape(a.name, size, sh, a.kind == kNameWater)) continue;
+        if (sh.length > 2 * room + 4 * size) continue;   // (far wider than the area there)
+        Label l;
+        l.size = size;
+        l.text = a.kind == kNameWater ? 0xff4d80b3 : a.kind == kNamePark ? 0xff46673b : 0xff222222;
+        float x = (float)(at.x - sh.length / 2), y = (float)(at.y + 0.35f * size);
+        for (size_t i = 0; i < sh.cps.size(); i++) {
+            l.glyphs.push_back({sh.faces[i], sh.cps[i], x, y, 0, size});
+            x += sh.adv[i];
+        }
+        if (!place(l, sh.adv, o.w, o.h, occ, boxes)) continue;
+        for (const nd::Box &b : boxes) occ.add(b);
+        outline(l);
+        glyphs += l.glyphs.size();
+        o.labels.push_back(std::move(l));
+    }
+    std::vector<AreaName>().swap(o.areaNames);
     // streets: the named ways drawn as roads, by name and class, joined into chains; the more important and longer first
     std::map<std::pair<std::string, const Style *>, std::vector<std::vector<int64_t>>> streets;
     for (const Way &w : d.ways) {
