@@ -82,6 +82,7 @@ struct Relation {
 
 // Values by id in one array, open addressing (linear probing): no allocation for each of them (the 3.9 million nodes of
 // a 1 GB export, in an unordered_map, were a fifth of the reading and most of the freeing).
+constexpr size_t kAhead = 12;   // (how many lookups ahead a slot is asked for: IdTable::prefetch)
 template <class V>
 class IdTable {
     struct Slot {
@@ -134,6 +135,12 @@ public:
         size_t want = std::max<size_t>(slots.size(), 1024);
         while (10 * n > 7 * want) want *= 2;
         if (want > slots.size()) resize(want);
+    }
+    // The slot an id will be looked for in, asked from memory ahead of the lookup. The table of a city's nodes is
+    // hundreds of megabytes and the hash scatters the ids over it: every lookup waited for memory, one after another;
+    // asked for a few ahead, they wait together.
+    void prefetch(int64_t id) const {
+        if (!slots.empty()) __builtin_prefetch(&slots[home(id)]);
     }
 };
 
@@ -532,8 +539,10 @@ void pbfDense(Pb m, PbfBlock &k, Doc &doc) {   // (ids, coordinates as deltas; t
     }
     int64_t id = 0, lat = 0, lon = 0;
     size_t kv = 0, n = std::min(k.a.size(), std::min(k.b.size(), k.c.size()));
+    for (size_t i = 0; i < n; i++) addDelta(id, k.a[i]), k.a[i] = (uint64_t)id;   // (the ids first: their slots asked for ahead)
     for (size_t i = 0; i < n; i++) {
-        addDelta(id, k.a[i]), addDelta(lat, k.b[i]), addDelta(lon, k.c[i]);
+        if (i + kAhead < n) doc.nodes.prefetch((int64_t)k.a[i + kAhead]);
+        id = (int64_t)k.a[i], addDelta(lat, k.b[i]), addDelta(lon, k.c[i]);
         Tags t;
         size_t end = kv;   // (its tags' end; a place's are kept)
         bool place = false;
@@ -1138,8 +1147,12 @@ bool closeAlongBounds(const std::vector<Pt> &chain, double w, double h, std::vec
 // the points of a way's nodes, in runs of present nodes (a node missing from the file breaks a line there)
 std::vector<std::vector<LatLon>> runs(const Doc &d, const std::vector<int64_t> &nds) {
     std::vector<std::vector<LatLon>> out(1);
-    for (int64_t n : nds) {
-        if (const LatLon *q = d.nodes.find(n)) out.back().push_back(*q);
+    const size_t count = nds.size();
+    out.back().reserve(count);
+    for (size_t i = 0; i < count && i < kAhead; i++) d.nodes.prefetch(nds[i]);
+    for (size_t i = 0; i < count; i++) {
+        if (i + kAhead < count) d.nodes.prefetch(nds[i + kAhead]);
+        if (const LatLon *q = d.nodes.find(nds[i])) out.back().push_back(*q);
         else if (!out.back().empty()) out.emplace_back();
     }
     if (out.back().empty()) out.pop_back();
