@@ -1374,7 +1374,9 @@ static void features(const Doc &d, std::vector<Feature> &out) {
         std::vector<int64_t> ways;
         for (const Member &m : r.members)
             if (m.type == 'w' && d.wayIndex.count(m.ref) && std::find(ways.begin(), ways.end(), m.ref) == ways.end()) ways.push_back(m.ref);
-        if (!s && !ways.empty()) {   // (an old-style one: the tags on its outer way)
+        // (an old-style one, with no tags of its own: the tags on its outer way. One with tags that are not drawn - a
+        // nature reserve, a vineyard - is not its outer way's kind: a road around it made it a pedestrian square)
+        if (!s && !ways.empty() && r.tags.kv.size() == 1) {
             for (const Member &m : r.members)
                 if (m.type == 'w' && m.role == "outer" && d.wayIndex.count(m.ref)) {
                     Tags o = d.ways[*d.wayIndex.find(m.ref)].tags;
