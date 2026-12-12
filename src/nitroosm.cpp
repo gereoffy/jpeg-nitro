@@ -737,7 +737,11 @@ std::vector<std::vector<LatLon>> runs(const Doc &d, const std::vector<int64_t> &
 constexpr float kLabelOfWidth = 2.0f / 3;   // (of the street's whole drawn width: the user's, after trying 0.45)
 constexpr float kLabelMinM = 4.0f;       // (a path's - its line is a metre wide - readable among a park's paths: the user's)
 constexpr float kResidentialPx = 12;     // (a residential street's zoom 17 width)
-constexpr size_t kMaxGlyphs = 1000000;   // (all the names' glyphs at most, 32 bytes each: the more important first; a huge map's rest left out)
+// The names' glyphs at most, the more important first (the rest left out): 100 000, or one for every 1000 bytes of the
+// file if that is more. Real exports need one for every 1.7 - 7.6 KB (Budapest's 1 GB 286 000, Berlin's 4.3 GB
+// 1 032 000); a small file of long named roads, their names every few hundred metres, would ask for millions (a 1 MB
+// one 44 million, 3.9 GB: a glyph with its label is about 88 bytes).
+size_t glyphBudget(size_t len) { return std::max<size_t>(100000, len / 1000); }
 
 // a character of a name, placed: its baseline origin and the angle it is turned by (radians, y down)
 struct Glyph {
@@ -769,6 +773,7 @@ struct nitroosm {
     std::vector<Item> items;       // (in drawing order)
     std::vector<Label> labels;     // (placed at load: drawn over the items when large enough to read)
     std::vector<AreaName> areaNames;   // (while loading: the named areas, for placeLabels)
+    size_t maxGlyphs = 100000;     // (glyphBudget of the file)
 };
 
 // metres on the ground per zoom 17 pixel: Web Mercator's zoom 17 pixel, times the page's k
@@ -1173,7 +1178,7 @@ static void placeLabels(nitroosm &o, const Doc &d) {
     for (Place &p : places) {
         Shaped sh;
         p.size *= base;
-        if (glyphs >= kMaxGlyphs) break;
+        if (glyphs >= o.maxGlyphs) break;
         if (!readable(p.size)) continue;
         if (!shape(p.name, p.size, sh)) continue;
         Label l;
@@ -1197,7 +1202,7 @@ static void placeLabels(nitroosm &o, const Doc &d) {
         return a.size > b.size;
     });
     for (const AreaName &a : o.areaNames) {
-        if (glyphs >= kMaxGlyphs) break;
+        if (glyphs >= o.maxGlyphs) break;
         float size = (a.kind == kNameWater ? 1.5f : a.kind == kNamePark ? 2.0f : 1.2f) * base;   // (a park's large enough to read: the user's)
         Pt at;
         double room;
@@ -1255,7 +1260,7 @@ static void placeLabels(nitroosm &o, const Doc &d) {
         return *a.name < *b.name;   // (a fixed order: the same placement every time)
     });
     for (const Chain &c : chains) {
-        if (glyphs >= kMaxGlyphs) break;
+        if (glyphs >= o.maxGlyphs) break;
         const float size = c.size;
         const double spacing = 75 * size;   // (OSM Carto's: 750 pixels for 10 pixel text)
         Shaped sh;
@@ -1304,7 +1309,7 @@ static void placeLabels(nitroosm &o, const Doc &d) {
                 double m = mid + (k + 1) / 2 * size * (k & 1 ? 1 : -1);   // (mid, then a size further, a size back, ...)
                 if (m >= need / 2 && m <= len - need / 2 && tryAt(m)) break;
             }
-            if (glyphs >= kMaxGlyphs) break;
+            if (glyphs >= o.maxGlyphs) break;
         }
     }
 }
@@ -1326,6 +1331,7 @@ static nitroosm *load(const void *data, size_t len) {
                 }
     }
     std::unique_ptr<nitroosm> o(new nitroosm);
+    o->maxGlyphs = glyphBudget(len);
     o->frame = frameOf(minlat, minlon, maxlat, maxlon, &o->w, &o->h);
     if (!(o->w > 0 && o->h > 0 && std::isfinite(o->w) && std::isfinite(o->h))) return nullptr;
     for (const Feature &f : fs) addFeature(*o, f);
