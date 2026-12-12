@@ -121,6 +121,10 @@ bool readOsm(const char *data, size_t len, Doc &doc) {
     if (!x || !xmlDocGetRootElement(x.get())) x.reset(xmlReadMemory(data, (int)len, nullptr, nullptr, opts | XML_PARSE_RECOVER));
     xmlNode *root = x ? xmlDocGetRootElement(x.get()) : nullptr;
     if (!root || !is(root, "osm")) return false;
+    // (Overpass's "out geom": a relation's member way as coordinates on the member alone; its points get ids of their
+    // own, the same for the same coordinates, so that its pieces still join end to end)
+    std::map<std::pair<long long, long long>, int64_t> coordIds;
+    int64_t nextId = INT64_MIN + 1;
     for (xmlNode *e = root->children; e; e = e->next) {
         if (e->type != XML_ELEMENT_NODE) continue;
         if (is(e, "bounds")) {
@@ -166,6 +170,21 @@ bool readOsm(const char *data, size_t len, Doc &doc) {
                 if (!is(k, "member") || !id(k, "ref", ref)) continue;
                 std::string t = attr(k, "type");
                 r.members.push_back({t == "node" ? 'n' : t == "way" ? 'w' : t == "relation" ? 'r' : '?', ref, attr(k, "role")});
+                LatLon p;
+                if (t == "node" && latLon(k, p) && !doc.nodes.count(ref)) doc.nodes[ref] = p;
+                if (t != "way" || doc.wayIndex.count(ref)) continue;
+                Way w{ref, {}, {}};
+                for (xmlNode *g = k->children; g; g = g->next) {
+                    if (!is(g, "nd") || !latLon(g, p)) continue;
+                    auto key = std::make_pair(std::llround(p.lat * 1e7), std::llround(p.lon * 1e7));
+                    auto it = coordIds.find(key);
+                    int64_t nid = it != coordIds.end() ? it->second : (coordIds[key] = nextId++);
+                    doc.nodes[nid] = p;
+                    w.nds.push_back(nid);
+                }
+                if (w.nds.size() < 2) continue;
+                doc.wayIndex[ref] = doc.ways.size();
+                doc.ways.push_back(std::move(w));
             }
             readTags(e, r.tags);
             doc.rels.push_back(std::move(r));
@@ -327,8 +346,9 @@ const Style *classify(const Tags &t, bool closed, Layer *layer) {
         ditch = lineStyle(kWater, 0xffaad3df, 3);
     const Style *s = nullptr;
     const char *hw = t.get("highway");
-    if (yes(t.get("tunnel")) || layerOf(t) < 0 || t.get("railway") || t.get("public_transport")) s = nullptr;
-    else if (closed && yes(t.get("building"))) s = &building;
+    if (yes(t.get("tunnel")) || layerOf(t) < 0) s = nullptr;
+    else if (closed && yes(t.get("building"))) s = &building;   // (a station's building too)
+    else if (t.get("railway") || t.get("public_transport")) s = nullptr;
     else if (hw) {
         if (!strcmp(hw, "corridor") || (yes(t.get("covered")) && strcmp(hw, "pedestrian"))) s = nullptr;
         else if (closed && t.is("area", "yes")) s = &pedestrianArea;
@@ -401,11 +421,13 @@ void joinChains(std::vector<std::vector<int64_t>> pieces, std::vector<std::vecto
     }
 }
 
-// An open chain closed along the page (0..w, 0..h): from where it first enters the page to where it last leaves it,
-// then along the page's edge back to the entry, the shorter way round by area (the smaller of the two sides it cuts
-// the page into: the area's side, as an export cuts a large area). false: it does not cross the page, or it starts or
-// ends on it (no edge to close along).
-bool closeAlongBounds(const std::vector<Pt> &chain, double w, double h, std::vector<Pt> &out) {
+// The open chains of one area closed along the page (0..w, 0..h), together: each clipped from where it first enters the
+// page to where it last leaves it; from a chain's exit the page's edge is followed, one way round, to the next chain
+// end met there, and that chain followed (backwards when it is met at its exit), until the ring is back at its first
+// chain's entry. Both ways round are tried, and the one whose rings are smaller in all is kept: the area's side, as an
+// export cuts a large area (a river across the page: the water between its banks). Chains that do not cross the page,
+// or start or end on it (no edge to close along), are left out. false: none is left.
+bool closeChains(const std::vector<std::vector<Pt>> &chains, double w, double h, std::vector<std::vector<Pt>> &rings) {
     auto inside = [&](Pt p) { return p.x >= 0 && p.x <= w && p.y >= 0 && p.y <= h; };
     // (Liang-Barsky: the part of a -> b on the page, t0..t1; false: none)
     auto clip = [&](Pt a, Pt b, double &t0, double &t1) {
@@ -422,20 +444,23 @@ bool closeAlongBounds(const std::vector<Pt> &chain, double w, double h, std::vec
         }
         return t0 < t1;
     };
-    size_t n = chain.size();
-    if (n < 2 || inside(chain.front()) || inside(chain.back())) return false;
-    size_t i = 0, j = n - 1;
-    double t0 = 0, t1 = 0, u0 = 0, u1 = 0;
-    while (i + 1 < n && !clip(chain[i], chain[i + 1], t0, t1)) i++;
-    if (i + 1 >= n) return false;
-    while (j > i && !clip(chain[j - 1], chain[j], u0, u1)) j--;
-    Pt e{chain[i].x + t0 * (chain[i + 1].x - chain[i].x), chain[i].y + t0 * (chain[i + 1].y - chain[i].y)};
-    Pt x{chain[j - 1].x + u1 * (chain[j].x - chain[j - 1].x), chain[j - 1].y + u1 * (chain[j].y - chain[j - 1].y)};
-    std::vector<Pt> q{e};
-    for (size_t k = i + 1; k <= j - 1; k++) q.push_back(chain[k]);
-    q.push_back(x);
+    std::vector<std::vector<Pt>> qs;
+    for (const std::vector<Pt> &chain : chains) {
+        size_t n = chain.size();
+        if (n < 2 || inside(chain.front()) || inside(chain.back())) continue;
+        size_t i = 0, j = n - 1;
+        double t0 = 0, t1 = 0, u0 = 0, u1 = 0;
+        while (i + 1 < n && !clip(chain[i], chain[i + 1], t0, t1)) i++;
+        if (i + 1 >= n) continue;
+        while (j > i && !clip(chain[j - 1], chain[j], u0, u1)) j--;
+        std::vector<Pt> q{{chain[i].x + t0 * (chain[i + 1].x - chain[i].x), chain[i].y + t0 * (chain[i + 1].y - chain[i].y)}};
+        for (size_t k = i + 1; k <= j - 1; k++) q.push_back(chain[k]);
+        q.push_back({chain[j - 1].x + u1 * (chain[j].x - chain[j - 1].x), chain[j - 1].y + u1 * (chain[j].y - chain[j - 1].y)});
+        qs.push_back(std::move(q));
+    }
+    if (qs.empty()) return false;
     // (a point of the edge as the distance along it clockwise from the top left corner; the corners)
-    double per = 2 * (w + h);
+    const double per = 2 * (w + h);
     auto along = [&](Pt p) {
         if (p.y <= 0) return std::max(0.0, std::min(w, p.x));
         if (p.x >= w) return w + std::max(0.0, std::min(h, p.y));
@@ -444,29 +469,69 @@ bool closeAlongBounds(const std::vector<Pt> &chain, double w, double h, std::vec
     };
     const Pt corner[4] = {{0, 0}, {w, 0}, {w, h}, {0, h}};
     const double at[4] = {0, w, w + h, 2 * w + h};
-    double sx = along(x), se = along(e);
+    // (the chains' ends in their order round the edge; the arcs of the edge between neighbouring ends join them into
+    // rings - every other arc, from the first end or from the second: the two ways an edge can close them, whatever
+    // way round each chain runs)
+    struct End {
+        double at;
+        size_t chain;
+        bool start;
+    };
+    std::vector<End> ends;
+    for (size_t i = 0; i < qs.size(); i++) ends.push_back({along(qs[i].front()), i, true}), ends.push_back({along(qs[i].back()), i, false});
+    std::stable_sort(ends.begin(), ends.end(), [](const End &a, const End &b) { return a.at < b.at; });
+    const size_t m = ends.size();
+    std::vector<size_t> pos(m);   // (chain i's start at pos[2 i], its end at pos[2 i + 1])
+    for (size_t k = 0; k < m; k++) pos[2 * ends[k].chain + (ends[k].start ? 0 : 1)] = k;
+    auto cw = [&](double from, double to) { return fmod(to - from + per, per); };
     auto shoelace = [](const std::vector<Pt> &r) {
         double a = 0;
         for (size_t k = 0; k < r.size(); k++) a += r[k].x * r[(k + 1) % r.size()].y - r[(k + 1) % r.size()].x * r[k].y;
         return fabs(a) / 2;
     };
-    std::vector<Pt> best;
     double bestArea = 0;
-    for (int dir = 0; dir < 2; dir++) {   // (clockwise, then counter-clockwise from the exit to the entry)
-        std::vector<Pt> r = q;
-        double from = sx, to = se;
-        double span = dir == 0 ? fmod(to - from + per, per) : fmod(from - to + per, per);
-        std::vector<std::pair<double, int>> cs;
-        for (int k = 0; k < 4; k++) {
-            double d = dir == 0 ? fmod(at[k] - from + per, per) : fmod(from - at[k] + per, per);
-            if (d > 0 && d < span) cs.push_back({d, k});
+    for (size_t choice = 0; choice < 2; choice++) {
+        std::vector<char> used(qs.size(), 0);
+        std::vector<std::vector<Pt>> rs;
+        double total = 0;
+        for (size_t first = 0; first < qs.size(); first++) {
+            if (used[first]) continue;
+            std::vector<Pt> r;
+            size_t cur = first;
+            bool fwd = true;
+            for (size_t guard = 0; guard <= qs.size(); guard++) {
+                used[cur] = 1;
+                const std::vector<Pt> &q = qs[cur];
+                if (fwd) r.insert(r.end(), q.begin(), q.end());
+                else r.insert(r.end(), q.rbegin(), q.rend());
+                size_t k = pos[2 * cur + (fwd ? 1 : 0)];   // (the end it is at)
+                bool ahead = (k + m - choice) % 2 == 0;     // (its arc runs clockwise to the next end, else back to the previous)
+                size_t to = ahead ? (k + 1) % m : (k + m - 1) % m;
+                double a0 = ends[k].at, span = ahead ? cw(a0, ends[to].at) : cw(ends[to].at, a0);
+                std::vector<std::pair<double, int>> cs;   // (the corners on the arc)
+                for (int c = 0; c < 4; c++) {
+                    double d = ahead ? cw(a0, at[c]) : cw(at[c], a0);
+                    if (d > 0 && d < span) cs.push_back({d, c});
+                }
+                std::sort(cs.begin(), cs.end());
+                for (auto &c : cs) r.push_back(corner[c.second]);
+                const End &e = ends[to];
+                if (e.chain == first || used[e.chain]) break;   // (back at the first chain: closed)
+                cur = e.chain;
+                fwd = e.start;
+            }
+            total += shoelace(r);
+            rs.push_back(std::move(r));
         }
-        std::sort(cs.begin(), cs.end());
-        for (auto &c : cs) r.push_back(corner[c.second]);
-        double a = shoelace(r);
-        if (best.empty() || a < bestArea) best = std::move(r), bestArea = a;
+        if (choice == 0 || total < bestArea) rings = std::move(rs), bestArea = total;
     }
-    out = std::move(best);
+    return !rings.empty();
+}
+// one open chain closed along the page (closeChains)
+bool closeAlongBounds(const std::vector<Pt> &chain, double w, double h, std::vector<Pt> &out) {
+    std::vector<std::vector<Pt>> rings;
+    if (!closeChains({chain}, w, h, rings) || rings.size() != 1) return false;
+    out = std::move(rings[0]);
     return true;
 }
 
@@ -490,6 +555,7 @@ std::vector<std::vector<LatLon>> runs(const Doc &d, const std::vector<int64_t> &
 constexpr float kLabelOfWidth = 0.45f;   // (of the street's whole drawn width)
 constexpr float kLabelMinM = 2.0f;       // (a path's: its line is a metre wide)
 constexpr float kResidentialPx = 12;     // (a residential street's zoom 17 width)
+constexpr size_t kMaxGlyphs = 100000;    // (all the names' glyphs at most: the more important first; a huge map's rest left out)
 
 // a character of a name, placed: its baseline origin and the angle it is turned by (radians, y down)
 struct Glyph {
@@ -549,11 +615,14 @@ static void addFeature(nitroosm &o, const Feature &f) {
         for (const LatLon &q : line) pts.push_back(project(q.lat, q.lon, o.frame));
         add(pts);
     }
-    for (const auto &line : f.open) {   // (an area's chain open at both ends, off the page: closed along it)
-        pts.clear();
-        for (const LatLon &q : line) pts.push_back(project(q.lat, q.lon, o.frame));
-        std::vector<Pt> ring;
-        if (closeAlongBounds(pts, o.w, o.h, ring)) add(ring);
+    if (!f.open.empty()) {   // (an area's chains open at both ends, off the page: closed along it, together)
+        std::vector<std::vector<Pt>> chains, rings;
+        for (const auto &line : f.open) {
+            chains.emplace_back();
+            for (const LatLon &q : line) chains.back().push_back(project(q.lat, q.lon, o.frame));
+        }
+        if (closeChains(chains, o.w, o.h, rings))
+            for (const auto &r : rings) add(r);
     }
     if (plutovg_path_get_elements(path.get(), nullptr) == 0) return;
     float px = z17(o);
@@ -843,22 +912,36 @@ static void placeLabels(nitroosm &o, const Doc &d) {
         Pt c;
         if (placeKind(w.tags, &size) && boxMiddle(w.nds, c)) places.push_back({c, w.tags.get("name"), size});
     }
+    // (a relation's: at its label node, else its admin centre, else the middle of its ways if all are in the file -
+    // not of a few of a district's ways an export happened to hold)
     for (const Relation &r : d.rels) {
         float size;
         Pt c;
         if (!placeKind(r.tags, &size)) continue;
+        const LatLon *mark = nullptr;
+        for (const char *role : {"label", "admin_centre"})
+            for (const Member &m : r.members)
+                if (!mark && m.type == 'n' && m.role == role && d.nodes.count(m.ref)) mark = &d.nodes.at(m.ref);
+        if (mark) {
+            places.push_back({project(mark->lat, mark->lon, o.frame), r.tags.get("name"), size});
+            continue;
+        }
         std::vector<int64_t> nds;
+        bool all = true;
         for (const Member &m : r.members)
             if (m.type == 'w' && d.wayIndex.count(m.ref)) {
                 const auto &v = d.ways[d.wayIndex.at(m.ref)].nds;
                 nds.insert(nds.end(), v.begin(), v.end());
-            }
-        if (boxMiddle(nds, c)) places.push_back({c, r.tags.get("name"), size});
+            } else if (m.type == 'w')
+                all = false;
+        if (all && boxMiddle(nds, c)) places.push_back({c, r.tags.get("name"), size});
     }
     std::stable_sort(places.begin(), places.end(), [](const Place &a, const Place &b) { return a.size > b.size; });
+    size_t glyphs = 0;
     for (Place &p : places) {
         Shaped sh;
         p.size *= base;
+        if (glyphs >= kMaxGlyphs) break;
         if (!readable(p.size)) continue;
         if (!shape(p.name, p.size, sh)) continue;
         Label l;
@@ -872,6 +955,7 @@ static void placeLabels(nitroosm &o, const Doc &d) {
         if (!place(l, sh.adv, o.w, o.h, occ, boxes)) continue;
         for (const nd::Box &b : boxes) occ.add(b);
         outline(l);
+        glyphs += l.glyphs.size();
         o.labels.push_back(std::move(l));
     }
     // streets: the named ways drawn as roads, by name and class, joined into chains; the more important and longer first
@@ -911,6 +995,7 @@ static void placeLabels(nitroosm &o, const Doc &d) {
         return *a.name < *b.name;   // (a fixed order: the same placement every time)
     });
     for (const Chain &c : chains) {
+        if (glyphs >= kMaxGlyphs) break;
         const float size = c.size;
         const double spacing = 75 * size;   // (OSM Carto's: 750 pixels for 10 pixel text)
         Shaped sh;
@@ -947,7 +1032,9 @@ static void placeLabels(nitroosm &o, const Doc &d) {
             if (!ok || !place(l, sh.adv, o.w, o.h, occ, boxes)) continue;
             for (const nd::Box &b : boxes) occ.add(b);
             outline(l);
+            glyphs += l.glyphs.size();
             o.labels.push_back(std::move(l));
+            if (glyphs >= kMaxGlyphs) break;
         }
     }
 }
