@@ -321,14 +321,15 @@ int layerOf(const Tags &t) {
 }
 bool yes(const char *v) { return v && strcmp(v, "no") != 0; }
 
-// an administrative boundary of a level (2..10; else NULL): purple at 0.5 over a white line, dashed
+// an administrative boundary of a level (2..10; else NULL): purple dashes at 0.5 over a white line at 0.5 (OSM Carto
+// draws the two at 0.5 together: close to that, without compositing a layer)
 const Style *adminStyle(int level) {
     static const Style admin[] = {   // (levels 2..6, 7, 8, 9, 10: their width and dashes at zoom 17)
-        {kBoundary, 0xff8d618b, 0xffffffff, 2.1f, 0, 1, 0.5f, 0, false, {16, 2, 3, 2}},
-        {kBoundary, 0xff8d618b, 0xffffffff, 1.8f, 0, 1, 0.5f, 0, false, {12, 2, 3, 2, 3, 2}},
-        {kBoundary, 0xff8d618b, 0xffffffff, 1.6f, 0, 1, 0.5f, 0, false, {10, 2, 2, 2, 3, 2, 2, 2}},
-        {kBoundary, 0xff8d618b, 0xffffffff, 1.4f, 0, 1, 0.5f, 0, false, {0, 4, 2, 2, 3, 2, 2, 4}},
-        {kBoundary, 0xff8d618b, 0xffffffff, 1.2f, 0, 1, 0.5f, 0, false, {0, 3, 2, 2, 2, 3}},
+        {kBoundary, 0xff8d618b, 0xffffffff, 2.1f, 0, 0.5f, 0.5f, 0, false, {16, 2, 3, 2}},
+        {kBoundary, 0xff8d618b, 0xffffffff, 1.8f, 0, 0.5f, 0.5f, 0, false, {12, 2, 3, 2, 3, 2}},
+        {kBoundary, 0xff8d618b, 0xffffffff, 1.6f, 0, 0.5f, 0.5f, 0, false, {10, 2, 2, 2, 3, 2, 2, 2}},
+        {kBoundary, 0xff8d618b, 0xffffffff, 1.4f, 0, 0.5f, 0.5f, 0, false, {0, 4, 2, 2, 3, 2, 2, 4}},
+        {kBoundary, 0xff8d618b, 0xffffffff, 1.2f, 0, 0.5f, 0.5f, 0, false, {0, 3, 2, 2, 2, 3}},
     };
     return level >= 2 && level <= 10 ? &admin[level <= 6 ? 0 : level - 6] : nullptr;
 }
