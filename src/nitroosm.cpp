@@ -58,7 +58,7 @@ struct Tags {
 bool keptKey(const char *s, size_t n) {
     static constexpr std::string_view keys[] = {"name",     "highway", "building", "landuse", "natural", "leisure",  "amenity", "waterway",
                                                 "water",    "layer",   "tunnel",   "bridge",  "service", "surface",  "area",    "covered",
-                                                "railway",  "public_transport", "boundary", "admin_level", "place", "type"};
+                                                "railway",  "boundary", "admin_level", "place", "type"};
     for (std::string_view k : keys)
         if (k.size() == n && !memcmp(k.data(), s, n)) return true;
     return false;
@@ -819,6 +819,8 @@ struct Style {
     int rank;          // a road's importance (its names placed first, its fill drawn over lesser ones)
     bool area;
     std::vector<float> dash;   // zoom 17 pixels
+    bool track = false;        // rails: over the roads' fills of their layer, with no casing and no name
+    bool fade = false;         // its lines lighter while thinner than a pixel (not a dark web over a whole city)
 };
 
 Style areaStyle(Layer l, uint32_t fill, uint32_t outline = 0, float outlineWidth = 0) { return {l, fill, outline, 0, outlineWidth, 1, 1, 0, true, {}}; }
@@ -829,6 +831,12 @@ Style pathStyle(uint32_t color, float width, std::vector<float> dash, int rank) 
     return {kRoad, color, 0xffffffff, width, 1, 0.4f, 1, rank, false, std::move(dash)};
 }
 Style lineStyle(Layer l, uint32_t color, float width) { return {l, color, 0, width, 0, 1, 1, 0, false, {}}; }
+// rails: a line of a colour and width; with `under`, that colour's line under it, wider by `side` on each side, and
+// the line itself in dashes over it
+constexpr int kTrackRank = 10;   // (over the motorway's fill)
+Style trackStyle(uint32_t color, float width, bool fade, uint32_t under = 0, float side = 0, std::vector<float> dash = {}) {
+    return {kRoad, color, under, width, side, 1, 1, kTrackRank, false, std::move(dash), true, fade};
+}
 
 const Style *landcover(const Tags &t) {
     struct Entry {
@@ -900,6 +908,29 @@ const Style *road(const char *hw, const Tags &t) {
     return nullptr;
 }
 
+// Rails on the ground, each kind known by its line: a railway's dark line with white dashes (OSM Carto's; lighter in
+// a yard, a little thinner for a suburban or a narrow gauge one), a tram's yellow line with a black dot now and then
+// (plain yellow is lost on a yellow main road, a dark line makes a city's trams a black web), a metro's grey line
+// where it runs on the surface. NULL: no track there now (abandoned, razed, disused, planned, being built), or not a
+// track (a platform, a signal box).
+const Style *track(const Tags &t) {
+    static const Style rail = trackStyle(0xffffffff, 1, false, 0xff707070, 1, {8, 8}),
+                       siding = trackStyle(0xffffffff, 0.8f, false, 0xffaaaaaa, 0.6f, {8, 8}),
+                       light = trackStyle(0xffffffff, 0.8f, false, 0xff707070, 0.8f, {8, 8}),
+                       tram = trackStyle(0xff202020, 2, true, 0xfff7c600, 0, {0.5f, 11.5f}),   // (round ends: a dot)
+                       tramYard = trackStyle(0xfff7c600, 1, true), subway = trackStyle(0xff999999, 2, true),
+                       miniature = trackStyle(0xff999999, 1.2f, true);
+    const char *r = t.get("railway");
+    if (!r) return nullptr;
+    const char *sv = t.get("service");
+    if (!strcmp(r, "rail") || !strcmp(r, "preserved")) return sv && (!strcmp(sv, "yard") || !strcmp(sv, "siding") || !strcmp(sv, "spur")) ? &siding : &rail;
+    if (!strcmp(r, "tram")) return sv ? &tramYard : &tram;   // (a depot's tracks: plain, they are too many for dots)
+    if (!strcmp(r, "light_rail") || !strcmp(r, "narrow_gauge") || !strcmp(r, "funicular") || !strcmp(r, "monorail")) return &light;
+    if (!strcmp(r, "subway")) return &subway;
+    if (!strcmp(r, "miniature")) return &miniature;
+    return nullptr;
+}
+
 int layerOf(const Tags &t) {
     const char *l = t.get("layer");
     return l ? std::max(-9, std::min(9, atoi(l))) : 0;
@@ -924,7 +955,9 @@ int adminLevel(const Tags &t) {
 }
 
 // What a way or relation with these tags is drawn as (closed: a way whose ends meet, or a multipolygon); NULL: not
-// drawn in this version (what is under ground, public transport, points of interest, the unknown).
+// drawn in this version (what is under ground - a metro in its tunnel -, platforms, points of interest, the unknown;
+// the routes of buses, trams and trains are relations that are not read at all). A road comes before a track: one
+// along a railway that is no more (railway=razed) is a road, a platform tagged as a footway is a footway.
 const Style *classify(const Tags &t, bool closed, Layer *layer) {
     static const Style building = areaStyle(kBuilding, 0xffd9d0c9, 0xffb9a99c, 0.5f),   // (outline: the fill darkened 15 %)
         pedestrianArea = areaStyle(kRoad, 0xffdddde8, 0xff999999, 0.8f), waterArea = areaStyle(kWater, 0xffaad3df),
@@ -937,12 +970,12 @@ const Style *classify(const Tags &t, bool closed, Layer *layer) {
     const bool below = layerOf(t) < 0;
     if (yes(t.get("tunnel"))) s = nullptr;
     else if (closed && yes(t.get("building"))) s = below ? nullptr : &building;   // (a station's building too)
-    else if (t.get("railway") || t.get("public_transport")) s = nullptr;
     else if (hw) {
         if (below || !strcmp(hw, "corridor") || (yes(t.get("covered")) && strcmp(hw, "pedestrian"))) s = nullptr;
         else if (closed && t.is("area", "yes")) s = &pedestrianArea;
         else s = road(hw, t);
-    } else if (const char *w = t.get("waterway")) {
+    } else if (const Style *r = track(t)) s = below ? nullptr : r;
+    else if (const char *w = t.get("waterway")) {
         if (!strcmp(w, "riverbank")) s = closed ? &waterArea : nullptr;
         else if (!strcmp(w, "river")) s = &river;
         else if (!strcmp(w, "canal")) s = &canal;
@@ -972,7 +1005,9 @@ struct Item {
     std::vector<float> dash;      // (metres)
     nd::Box box{0, 0, 0, 0};
     // the drawing order: the Layer, a road's layer tag, its pass (0 casings, 1 fills), its rank; a land cover's size
-    int group = 0, layer = 0, pass = 0, rank = 0;
+    int group = 0, layer = 0, rank = 0;
+    uint8_t pass = 0;
+    bool fade = false;   // (Style::fade; with pass in an int's room: there are millions of items)
     double size = 0;
 };
 
@@ -1352,7 +1387,7 @@ static void addFeature(nitroosm &o, const Feature &f) {
     }
     std::vector<float> dash;
     for (float d : s.dash) dash.push_back(d * px);
-    if (s.layer == kRoad && s.dash.empty()) {   // (a road: its casing under, its fill over; a bridge's casing black)
+    if (s.layer == kRoad && s.dash.empty() && !s.track) {   // (a road: its casing under, its fill over; a bridge's casing black)
         Item c = base;
         c.stroke = f.bridge ? 0xff000000 : s.edge;
         c.width = s.width * px;
@@ -1364,10 +1399,12 @@ static void addFeature(nitroosm &o, const Feature &f) {
         addItem(o, std::move(l));
         return;
     }
-    if (s.edge >> 24) {   // (a path's background, a boundary's white line)
+    if (s.edge >> 24) {   // (a path's background, a boundary's white line, a track's line under its dashes)
         Item b = base;
         b.stroke = s.edge;
         b.alpha = s.edgeAlpha;
+        b.pass = s.track;   // (a track's: over the roads' fills, where its dashes are)
+        b.fade = s.fade;
         b.width = (s.width + 2 * s.edgeWidth) * px;
         addItem(o, std::move(b));
     }
@@ -1375,6 +1412,8 @@ static void addFeature(nitroosm &o, const Feature &f) {
     l.pass = 1;
     l.stroke = s.fill;
     l.alpha = s.alpha;
+    l.rank = s.rank + s.track;   // (a track's dashes over every track's line under them: at a switch too)
+    l.fade = s.fade;
     l.width = s.width * px;
     l.dash = std::move(dash);
     addItem(o, std::move(l));
@@ -1766,7 +1805,7 @@ static void placeLabels(nitroosm &o, const Doc &d) {
     for (const Way &w : d.ways) {
         const char *name = w.tags.get("name");
         const Style *s = name && *name ? classify(w.tags, w.nds.size() >= 4 && w.nds.front() == w.nds.back(), nullptr) : nullptr;
-        if (!s || s->layer != kRoad || s->area) continue;
+        if (!s || s->layer != kRoad || s->area || s->track) continue;   // (a track's name is its line's: on every rail of it)
         streets[{name, s}].push_back(w.nds);
     }
     struct Chain {
@@ -1947,6 +1986,7 @@ int nitroosm_render(nitroosm *osm, int page, uint8_t *bgra, int w, int h, size_t
                 alpha *= period > 0 ? on / period : 1;
                 dashes = 0;
             }
+            if (it.fade) alpha *= std::max(0.3f, std::min(1.f, it.width * (float)scale));
             nd::setRgba(c, it.stroke, alpha);
             plutovg_canvas_set_line_width(c, std::max(it.width, (float)(1 / scale)));   // (a pixel at least)
             plutovg_canvas_set_dash(c, 0, dashes ? it.dash.data() : nullptr, dashes);
