@@ -799,6 +799,11 @@ const char *placeKind(const Tags &t, float *size) {
 }   // namespace
 
 static void placeLabels(nitroosm &o, const Doc &d) {
+    // (a name no zoom of the viewers shows 4 pixels high - 3200 % of the page rendered at most 8192 pixels long -
+    // is never drawn: not placed either, as on a huge page with no <bounds> a long road would carry thousands)
+    const double maxScale = 32.0 * 8192 / std::max(o.w, o.h);
+    auto readable = [&](float size) { return size * maxScale >= 4; };
+    if (!readable(1.5f * kLabelM)) return;
     std::lock_guard<std::mutex> lock(nf_lock());
     Occupied occ(4 * kLabelM);
     std::vector<nd::Box> boxes;
@@ -845,6 +850,7 @@ static void placeLabels(nitroosm &o, const Doc &d) {
     std::stable_sort(places.begin(), places.end(), [](const Place &a, const Place &b) { return a.size > b.size; });
     for (const Place &p : places) {
         Shaped sh;
+        if (!readable(p.size)) continue;
         if (!shape(p.name, p.size, sh)) continue;
         Label l;
         l.size = p.size;
@@ -895,6 +901,7 @@ static void placeLabels(nitroosm &o, const Doc &d) {
     });
     const float size = kLabelM;
     const double spacing = 75 * kLabelM;   // (OSM Carto's: 750 pixels for 10 pixel text)
+    if (!readable(size)) return;
     for (const Chain &c : chains) {
         Shaped sh;
         if (!shape(*c.name, size, sh)) continue;
@@ -906,6 +913,8 @@ static void placeLabels(nitroosm &o, const Doc &d) {
             if (len / 2 + k <= len - need / 2) at.push_back(len / 2 + k);
         }
         for (double mid : at) {
+            Pt m = c.line.at(mid);   // (off the page: no glyph of it could be on it)
+            if (m.x < 0 || m.y < 0 || m.x > o.w || m.y > o.h) continue;
             double s0 = mid - sh.length / 2, s1 = mid + sh.length / 2;
             bool back = c.line.at(s1).x < c.line.at(s0).x;   // (it runs right to left there: walked backwards, upright)
             Label l;
@@ -1006,9 +1015,16 @@ int nitroosm_render(nitroosm *osm, int page, uint8_t *bgra, int w, int h, size_t
         }
         if (it.stroke >> 24) {
             if (!it.dash.empty() && !nd::within(view, it.box.x0, it.box.y0, it.box.x1, it.box.y1, scale)) continue;
-            nd::setRgba(c, it.stroke, it.alpha);
+            float alpha = it.alpha, period = 0, on = 0;
+            int dashes = (int)it.dash.size();
+            for (int k = 0; k < dashes; k++) period += it.dash[k], on += k & 1 ? 0 : it.dash[k];
+            if (dashes && period * scale < 2) {   // (dashes under two pixels: a lighter solid line, not millions of dashes)
+                alpha *= period > 0 ? on / period : 1;
+                dashes = 0;
+            }
+            nd::setRgba(c, it.stroke, alpha);
             plutovg_canvas_set_line_width(c, std::max(it.width, (float)(1 / scale)));   // (a pixel at least)
-            plutovg_canvas_set_dash(c, 0, it.dash.empty() ? nullptr : it.dash.data(), (int)it.dash.size());
+            plutovg_canvas_set_dash(c, 0, dashes ? it.dash.data() : nullptr, dashes);
             plutovg_canvas_stroke_path(c, it.path.get());
         }
     }
