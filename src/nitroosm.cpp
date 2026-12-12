@@ -364,7 +364,9 @@ int gzFeed(void *ctx, char *buf, int len) {
         int rc = inflate(&g.z, Z_NO_FLUSH);
         if (rc == Z_STREAM_END) {
             g.refill();
-            if (g.z.avail_in >= 2 && g.z.next_in[0] == 0x1f && g.z.next_in[1] == 0x8b && inflateReset(&g.z) == Z_OK) continue;
+            // (another member follows: its two first bytes, the second maybe past what zlib was given - a piece
+            // ending between them - but there, the file being one block of memory)
+            if ((size_t)g.z.avail_in + g.left >= 2 && g.z.next_in[0] == 0x1f && g.z.next_in[1] == 0x8b && inflateReset(&g.z) == Z_OK) continue;
             g.done = true;
         } else if (rc != Z_OK) g.done = true;   // (damaged, or cut off: Z_BUF_ERROR with nothing left to give)
         if (g.done) break;
