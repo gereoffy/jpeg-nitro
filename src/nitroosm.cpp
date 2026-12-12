@@ -1202,6 +1202,14 @@ std::vector<std::vector<LatLon>> runs(const Doc &d, const std::vector<int64_t> &
 // zoomed in, not necessarily at 100 %.
 constexpr float kLabelOfWidth = 2.0f / 3;   // (of the street's whole drawn width: the user's, after trying 0.45)
 constexpr float kLabelMinM = 4.0f;       // (a path's - its line is a metre wide - readable among a park's paths: the user's)
+// The smallest letters drawn, in pixels. At 4 the names were there and could not be read - grey specks along the
+// streets, a quarter of that zoom's drawing time for nothing -; one zoom step (the square root of 2) further in they
+// can: the user's, on Budapest's map.
+constexpr float kLabelMinPx = 5.66f;
+// The smallest letters that get their white halo. Under smaller ones it is hardly more than a pixel on each side,
+// and stroking the letters' outlines for it was nine tenths of the names' time (the user's, from pictures side by
+// side: it cannot be seen under 16 pixels).
+constexpr float kHaloMinPx = 16;
 constexpr float kResidentialPx = 12;     // (a residential street's zoom 17 width)
 // The names' glyphs at most, the more important first (the rest left out): 100 000, or one for every 1000 bytes of the
 // file if that is more. Real exports need one for every 1.7 - 7.6 KB (Budapest's 1 GB 286 000, Berlin's 4.3 GB
@@ -1675,10 +1683,10 @@ bool areaPoint(const std::vector<std::vector<Pt>> &rings, double w, double h, Pt
 }   // namespace
 
 static void placeLabels(nitroosm &o, const Doc &d) {
-    // (a name no zoom of the viewers shows 4 pixels high - 3200 % of the page rendered at most 8192 pixels long -
-    // is never drawn: not placed either, as on a huge page with no <bounds> a long road would carry thousands)
+    // (a name no zoom of the viewers shows large enough to read - 3200 % of the page rendered at most 8192 pixels
+    // long - is never drawn: not placed either, as on a huge page with no <bounds> a long road would carry thousands)
     const double maxScale = 32.0 * 8192 / std::max(o.w, o.h);
-    auto readable = [&](float size) { return size * maxScale >= 4; };
+    auto readable = [&](float size) { return size * maxScale >= kLabelMinPx; };
     // (the user's rule for large pages: at 1600 % of the viewers' full page - its long side 1024 .. 4096 pixels,
     // nv_vector_page_size - the smallest names, a path's, are 10 pixels at least; if not, every name grows by one factor;
     // at 800 % they came out twice too large)
@@ -1993,17 +2001,20 @@ int nitroosm_render(nitroosm *osm, int page, uint8_t *bgra, int w, int h, size_t
             plutovg_canvas_stroke_path(c, it.path.get());
         }
     }
-    // the names: over everything, a white halo under the letters; left out while smaller than 4 pixels (unreadable)
+    // the names: over everything, a white halo under the letters (kHaloMinPx); left out while too small to read
+    // (kLabelMinPx)
     plutovg_canvas_set_fill_rule(c, PLUTOVG_FILL_RULE_NON_ZERO);
     plutovg_canvas_set_dash(c, 0, nullptr, 0);
     Path path = newPath(), glyph = newPath();
     for (const Label &l : osm->labels) {
         if ((++n & 255) == 0 && cancelled && cancelled(ctx)) return 1;
-        if (l.size * scale < 4 || !nd::touches(view, l.box.x0, l.box.y0, l.box.x1, l.box.y1)) continue;
+        if (l.size * scale < kLabelMinPx || !nd::touches(view, l.box.x0, l.box.y0, l.box.x1, l.box.y1)) continue;
         labelPath(l, path.get(), glyph.get());
-        nd::setRgba(c, l.halo, 0.6f);
-        plutovg_canvas_set_line_width(c, 0.15f * l.size);
-        plutovg_canvas_stroke_path(c, path.get());
+        if (l.size * scale >= kHaloMinPx) {
+            nd::setRgba(c, l.halo, 0.6f);
+            plutovg_canvas_set_line_width(c, 0.15f * l.size);
+            plutovg_canvas_stroke_path(c, path.get());
+        }
         nd::setRgba(c, l.text);
         plutovg_canvas_fill_path(c, path.get());
     }
