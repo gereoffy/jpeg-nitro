@@ -8,7 +8,6 @@
 #include "nitro_num.h"   // (nn_strtod: coordinates read the same in every locale)
 
 #include <libxml/parser.h>
-#include <libxml/tree.h>
 #include <plutovg.h>
 
 #include <algorithm>
@@ -74,122 +73,184 @@ struct Doc {
     double minlat = 0, minlon = 0, maxlat = 0, maxlon = 0;   // (the union of the <bounds>)
 };
 
-bool is(const xmlNode *n, const char *name) { return n->type == XML_ELEMENT_NODE && !strcmp((const char *)n->name, name); }
+// ---- reading: libxml2's SAX2 callbacks over the file in pieces (no tree: a 1 GB export's tree took 17 GB) ----
 
-// an attribute's value ("" when absent)
-std::string attr(xmlNode *n, const char *name) {
-    xmlChar *v = xmlGetProp(n, (const xmlChar *)name);
-    std::string s = v ? (const char *)v : "";
-    if (v) xmlFree(v);
-    return s;
-}
-bool number(xmlNode *n, const char *name, double &out) {
-    std::string s = attr(n, name);
-    char *end;
-    double v = nn_strtod(s.c_str(), &end);
-    if (s.empty() || end == s.c_str() || !std::isfinite(v)) return false;
-    out = v;
-    return true;
-}
-bool id(xmlNode *n, const char *name, int64_t &out) {
-    std::string s = attr(n, name);
-    char *end;
-    long long v = strtoll(s.c_str(), &end, 10);
-    if (s.empty() || end == s.c_str()) return false;
-    out = v;
-    return true;
-}
-// JOSM marks what was deleted in it, history and Overpass answers what is gone: neither is drawn
-bool gone(xmlNode *n) { return attr(n, "action") == "delete" || attr(n, "visible") == "false"; }
-void readTags(xmlNode *e, Tags &t) {
-    for (xmlNode *k = e->children; k; k = k->next)
-        if (is(k, "tag")) t.kv.emplace_back(attr(k, "k"), attr(k, "v"));
-}
-bool latLon(xmlNode *n, LatLon &p) { return number(n, "lat", p.lat) && number(n, "lon", p.lon) && fabs(p.lat) <= 90 && fabs(p.lon) <= 180; }
-
-struct XmlDocFree {
-    void operator()(xmlDoc *d) const { xmlFreeDoc(d); }
+// an element's attributes as SAX2 gives them: five pointers each (local name, prefix, URI, value, the value's end)
+struct Attrs {
+    const xmlChar **a;
+    int n;
+    std::string get(const char *name) const {   // ("" when absent)
+        for (int i = 0; i < n; i++)
+            if (!strcmp((const char *)a[5 * i], name)) return std::string((const char *)a[5 * i + 3], (const char *)a[5 * i + 4]);
+        return {};
+    }
+    bool number(const char *name, double &out) const {
+        std::string s = get(name);
+        char *end;
+        double v = nn_strtod(s.c_str(), &end);
+        if (s.empty() || end == s.c_str() || !std::isfinite(v)) return false;
+        out = v;
+        return true;
+    }
+    bool id(const char *name, int64_t &out) const {
+        std::string s = get(name);
+        char *end;
+        long long v = strtoll(s.c_str(), &end, 10);
+        if (s.empty() || end == s.c_str()) return false;
+        out = v;
+        return true;
+    }
+    // JOSM marks what was deleted in it, history and Overpass answers what is gone: neither is drawn
+    bool gone() const { return get("action") == "delete" || get("visible") == "false"; }
+    bool latLon(LatLon &p) const { return number("lat", p.lat) && number("lon", p.lon) && fabs(p.lat) <= 90 && fabs(p.lon) <= 180; }
 };
-using XmlDoc = std::unique_ptr<xmlDoc, XmlDocFree>;
 
-// The elements of an <osm> document. false: not one (its root is not <osm>). A file that does not parse
-// whole, a cut-off one say, is read again in libxml2's recovery: what it has up to the damage.
-bool readOsm(const char *data, size_t len, Doc &doc) {
-    if (!len || len > (size_t)INT_MAX) return false;
-    const int opts = XML_PARSE_NONET | XML_PARSE_NOERROR | XML_PARSE_NOWARNING | XML_PARSE_HUGE;
-    XmlDoc x(xmlReadMemory(data, (int)len, nullptr, nullptr, opts));
-    if (!x || !xmlDocGetRootElement(x.get())) x.reset(xmlReadMemory(data, (int)len, nullptr, nullptr, opts | XML_PARSE_RECOVER));
-    xmlNode *root = x ? xmlDocGetRootElement(x.get()) : nullptr;
-    if (!root || !is(root, "osm")) return false;
+// what the callbacks keep while the file goes by: the root's child being read (a node, way or relation) and, in a
+// relation, a member way given by its coordinates
+struct Reader {
+    Doc &doc;
+    xmlParserCtxtPtr ctxt = nullptr;
+    int depth = 0;                 // (of the element being read: the root 1, its children 2)
+    bool osm = false, stopped = false;
+    enum { kOther, kNode, kWay, kRelation } top = kOther;
+    int64_t id = 0;
+    Tags tags;
+    Way way;
+    Relation rel;
+    bool member = false;           // (a <member type="way"> of a way not read before: its <nd lat lon> are its points)
+    Way geom;
     // (Overpass's "out geom": a relation's member way as coordinates on the member alone; its points get ids of their
     // own, the same for the same coordinates, so that its pieces still join end to end)
     std::map<std::pair<long long, long long>, int64_t> coordIds;
     int64_t nextId = INT64_MIN + 1;
-    for (xmlNode *e = root->children; e; e = e->next) {
-        if (e->type != XML_ELEMENT_NODE) continue;
-        if (is(e, "bounds")) {
-            double a, b, c, d;
-            if (!number(e, "minlat", a) || !number(e, "minlon", b) || !number(e, "maxlat", c) || !number(e, "maxlon", d)) continue;
-            if (!(a < c && b < d)) continue;   // (empty, or across the date line: not a page)
-            a = std::max(a, -90.0), c = std::min(c, 90.0), b = std::max(b, -180.0), d = std::min(d, 180.0);
-            if (!doc.hasBounds) doc.minlat = a, doc.minlon = b, doc.maxlat = c, doc.maxlon = d;
+
+    explicit Reader(Doc &d) : doc(d) {}
+    void startTop(const char *n, const Attrs &a) {
+        top = kOther;
+        if (!strcmp(n, "bounds")) {
+            double s, w, nn, e;
+            if (!a.number("minlat", s) || !a.number("minlon", w) || !a.number("maxlat", nn) || !a.number("maxlon", e)) return;
+            if (!(s < nn && w < e)) return;   // (empty, or across the date line: not a page)
+            s = std::max(s, -90.0), nn = std::min(nn, 90.0), w = std::max(w, -180.0), e = std::min(e, 180.0);
+            if (!doc.hasBounds) doc.minlat = s, doc.minlon = w, doc.maxlat = nn, doc.maxlon = e;
             else {
-                doc.minlat = std::min(doc.minlat, a), doc.minlon = std::min(doc.minlon, b);
-                doc.maxlat = std::max(doc.maxlat, c), doc.maxlon = std::max(doc.maxlon, d);
+                doc.minlat = std::min(doc.minlat, s), doc.minlon = std::min(doc.minlon, w);
+                doc.maxlat = std::max(doc.maxlat, nn), doc.maxlon = std::max(doc.maxlon, e);
             }
             doc.hasBounds = true;
-            continue;
+            return;
         }
-        if (gone(e)) continue;
-        int64_t i;
-        if (!id(e, "id", i)) continue;
-        if (is(e, "node")) {
+        if (a.gone() || !a.id("id", id)) return;
+        tags.kv.clear();
+        if (!strcmp(n, "node")) {
             LatLon p;
-            if (!latLon(e, p)) continue;
-            doc.nodes[i] = p;
-            Tags t;
-            readTags(e, t);
-            if (!t.kv.empty()) doc.nodeTags[i] = std::move(t);
-        } else if (is(e, "way")) {
-            Way w{i, {}, {}};
-            for (xmlNode *k = e->children; k; k = k->next) {
-                int64_t r;
-                if (!is(k, "nd") || !id(k, "ref", r)) continue;
-                w.nds.push_back(r);
-                LatLon p;   // (Overpass's "out geom": the coordinates on the reference, no <node>)
-                if (latLon(k, p) && !doc.nodes.count(r)) doc.nodes[r] = p;
-            }
-            readTags(e, w.tags);
-            if (doc.wayIndex.count(i)) continue;   // (the first of two with one id)
-            doc.wayIndex[i] = doc.ways.size();
-            doc.ways.push_back(std::move(w));
-        } else if (is(e, "relation")) {
-            Relation r{i, {}, {}};
-            for (xmlNode *k = e->children; k; k = k->next) {
-                int64_t ref;
-                if (!is(k, "member") || !id(k, "ref", ref)) continue;
-                std::string t = attr(k, "type");
-                r.members.push_back({t == "node" ? 'n' : t == "way" ? 'w' : t == "relation" ? 'r' : '?', ref, attr(k, "role")});
-                LatLon p;
-                if (t == "node" && latLon(k, p) && !doc.nodes.count(ref)) doc.nodes[ref] = p;
-                if (t != "way" || doc.wayIndex.count(ref)) continue;
-                Way w{ref, {}, {}};
-                for (xmlNode *g = k->children; g; g = g->next) {
-                    if (!is(g, "nd") || !latLon(g, p)) continue;
-                    auto key = std::make_pair(std::llround(p.lat * 1e7), std::llround(p.lon * 1e7));
-                    auto it = coordIds.find(key);
-                    int64_t nid = it != coordIds.end() ? it->second : (coordIds[key] = nextId++);
-                    doc.nodes[nid] = p;
-                    w.nds.push_back(nid);
-                }
-                if (w.nds.size() < 2) continue;
-                doc.wayIndex[ref] = doc.ways.size();
-                doc.ways.push_back(std::move(w));
-            }
-            readTags(e, r.tags);
-            doc.rels.push_back(std::move(r));
+            if (!a.latLon(p)) return;
+            doc.nodes[id] = p;
+            top = kNode;
+        } else if (!strcmp(n, "way")) {
+            way = Way{id, {}, {}};
+            top = kWay;
+        } else if (!strcmp(n, "relation")) {
+            rel = Relation{id, {}, {}};
+            top = kRelation;
         }
     }
+    void startChild(const char *n, const Attrs &a) {
+        if (top == kOther) return;
+        if (!strcmp(n, "tag")) {
+            tags.kv.emplace_back(a.get("k"), a.get("v"));
+            return;
+        }
+        int64_t ref;
+        LatLon p;
+        if (top == kWay && !strcmp(n, "nd") && a.id("ref", ref)) {
+            way.nds.push_back(ref);
+            if (a.latLon(p) && !doc.nodes.count(ref)) doc.nodes[ref] = p;   // (Overpass's "out geom": no <node>)
+        } else if (top == kRelation && !strcmp(n, "member") && a.id("ref", ref)) {
+            std::string t = a.get("type");
+            rel.members.push_back({t == "node" ? 'n' : t == "way" ? 'w' : t == "relation" ? 'r' : '?', ref, a.get("role")});
+            if (t == "node" && a.latLon(p) && !doc.nodes.count(ref)) doc.nodes[ref] = p;
+            if (t == "way" && !doc.wayIndex.count(ref)) member = true, geom = Way{ref, {}, {}};
+        }
+    }
+    void memberPoint(const char *n, const Attrs &a) {
+        LatLon p;
+        if (!member || strcmp(n, "nd") || !a.latLon(p)) return;
+        auto key = std::make_pair(std::llround(p.lat * 1e7), std::llround(p.lon * 1e7));
+        auto it = coordIds.find(key);
+        int64_t nid = it != coordIds.end() ? it->second : (coordIds[key] = nextId++);
+        doc.nodes[nid] = p;
+        geom.nds.push_back(nid);
+    }
+    void endChild() {
+        if (member && geom.nds.size() >= 2) {
+            doc.wayIndex[geom.id] = doc.ways.size();
+            doc.ways.push_back(std::move(geom));
+        }
+        member = false;
+    }
+    void endTop() {
+        if (top == kNode && !tags.kv.empty()) doc.nodeTags[id] = std::move(tags);
+        if (top == kWay && !doc.wayIndex.count(way.id)) {   // (the first of two with one id)
+            way.tags = std::move(tags);
+            doc.wayIndex[way.id] = doc.ways.size();
+            doc.ways.push_back(std::move(way));
+        }
+        if (top == kRelation) {
+            rel.tags = std::move(tags);
+            doc.rels.push_back(std::move(rel));
+        }
+        top = kOther;
+    }
+};
+
+void onStart(void *ctx, const xmlChar *name, const xmlChar *, const xmlChar *, int, const xmlChar **, int nAttrs, int,
+             const xmlChar **attrs) {
+    Reader &r = *(Reader *)ctx;
+    const char *n = (const char *)name;
+    int d = ++r.depth;
+    if (d == 1) {
+        r.osm = !strcmp(n, "osm");
+        if (!r.osm) r.stopped = true, xmlStopParser(r.ctxt);
+        return;
+    }
+    Attrs a{attrs, nAttrs};
+    if (d == 2) r.startTop(n, a);
+    else if (d == 3) r.startChild(n, a);
+    else if (d == 4) r.memberPoint(n, a);
+}
+void onEnd(void *ctx, const xmlChar *, const xmlChar *, const xmlChar *) {
+    Reader &r = *(Reader *)ctx;
+    int d = r.depth--;
+    if (d == 3) r.endChild();
+    else if (d == 2) r.endTop();
+}
+
+// The elements of an <osm> document. false: not one (its root is not <osm>). Read in libxml2's recovery: of a file
+// that does not parse whole, a cut-off one say, what it has up to the damage (the element cut off included).
+bool readOsm(const char *data, size_t len, Doc &doc) {
+    if (!len) return false;
+    xmlSAXHandler sax;
+    memset(&sax, 0, sizeof sax);
+    sax.initialized = XML_SAX2_MAGIC;
+    sax.startElementNs = onStart;
+    sax.endElementNs = onEnd;
+    Reader r(doc);
+    size_t at = std::min<size_t>(len, 4);   // (the first bytes: the encoding)
+    r.ctxt = xmlCreatePushParserCtxt(&sax, &r, data, (int)at, nullptr);
+    if (!r.ctxt) return false;
+    xmlCtxtUseOptions(r.ctxt, XML_PARSE_NONET | XML_PARSE_NOERROR | XML_PARSE_NOWARNING | XML_PARSE_HUGE | XML_PARSE_RECOVER);
+    for (;;) {   // (in pieces of 4 MB: a file over 2 GB too)
+        size_t n = std::min<size_t>(len - at, (size_t)1 << 22);
+        bool last = at + n == len;
+        xmlParseChunk(r.ctxt, data + at, (int)n, last);
+        at += n;
+        if (last || r.stopped) break;
+    }
+    xmlFreeParserCtxt(r.ctxt);
+    if (!r.osm) return false;
+    if (r.depth >= 3) r.endChild();   // (cut off inside them)
+    if (r.depth >= 2) r.endTop();
     return true;
 }
 
@@ -576,7 +637,7 @@ std::vector<std::vector<LatLon>> runs(const Doc &d, const std::vector<int64_t> &
 constexpr float kLabelOfWidth = 2.0f / 3;   // (of the street's whole drawn width: the user's, after trying 0.45)
 constexpr float kLabelMinM = 4.0f;       // (a path's - its line is a metre wide - readable among a park's paths: the user's)
 constexpr float kResidentialPx = 12;     // (a residential street's zoom 17 width)
-constexpr size_t kMaxGlyphs = 100000;    // (all the names' glyphs at most: the more important first; a huge map's rest left out)
+constexpr size_t kMaxGlyphs = 1000000;   // (all the names' glyphs at most, 32 bytes each: the more important first; a huge map's rest left out)
 
 // a character of a name, placed: its baseline origin and the angle it is turned by (radians, y down)
 struct Glyph {
@@ -584,10 +645,10 @@ struct Glyph {
     uint32_t cp;
     float x, y, angle, size;
 };
-// A name placed at load: its glyphs, and all their outlines as one path (rendering touches no font).
+// A name placed at load: its glyphs where they go (their outlines are the font face's, from its glyph cache when drawn:
+// a letter's outline once, not once for every time it is in a name).
 struct Label {
     std::vector<Glyph> glyphs;   // (every code point, spaces too)
-    Path path;
     uint32_t text = 0xff000000, halo = 0xffffffff;
     float size = kLabelMinM;
     nd::Box box{0, 0, 0, 0};
@@ -872,10 +933,23 @@ bool place(Label &l, const std::vector<float> &adv, double w, double h, const Oc
     return true;
 }
 
-// the outlines of a placed name's glyphs as its path, and its box
-void outline(Label &l) {   // (caller holds nf_lock)
-    l.path = newPath();
-    plutovg_path_t *g = plutovg_path_create();
+// a placed name's box: its glyphs' boxes turned with them, with the halo (where its outlines are drawn)
+void labelBox(Label &l) {   // (caller holds nf_lock)
+    nd::Box b{1e30f, 1e30f, -1e30f, -1e30f};
+    for (const Glyph &q : l.glyphs) {
+        if (q.cp == ' ') continue;
+        plutovg_rect_t e;
+        plutovg_font_face_get_glyph_metrics(q.face, q.size, q.cp, nullptr, nullptr, &e);
+        nd::Box t = nd::turnedBox(q.x, q.y, q.x + e.x, q.y + e.y, q.x + e.x + e.w, q.y + e.y + e.h, q.angle);
+        b = {std::min(b.x0, t.x0), std::min(b.y0, t.y0), std::max(b.x1, t.x1), std::max(b.y1, t.y1)};
+    }
+    if (b.x0 > b.x1) b = {l.glyphs[0].x, l.glyphs[0].y, l.glyphs[0].x, l.glyphs[0].y};   // (spaces only)
+    const float m = 0.15f * l.size;
+    l.box = {b.x0 - m, b.y0 - m, b.x1 + m, b.y1 + m};
+}
+// its outlines as one path, at render (read from the faces' glyph caches, which take several threads at once)
+void labelPath(const Label &l, plutovg_path_t *out, plutovg_path_t *g) {
+    plutovg_path_reset(out);
     for (const Glyph &q : l.glyphs) {
         if (q.cp == ' ') continue;
         plutovg_path_reset(g);
@@ -883,10 +957,8 @@ void outline(Label &l) {   // (caller holds nf_lock)
         plutovg_matrix_t m;
         plutovg_matrix_init_translate(&m, q.x, q.y);
         plutovg_matrix_rotate(&m, q.angle);
-        plutovg_path_add_path(l.path.get(), g, &m);
+        plutovg_path_add_path(out, g, &m);
     }
-    plutovg_path_destroy(g);
-    l.box = nd::pathBox(l.path.get(), 0.15f * l.size);
 }
 
 // the names of places: city .. square, at a node or an area's middle, horizontal; size: their size to a residential
@@ -1015,7 +1087,7 @@ static void placeLabels(nitroosm &o, const Doc &d) {
         }
         if (!place(l, sh.adv, o.w, o.h, occ, boxes)) continue;
         for (const nd::Box &b : boxes) occ.add(b);
-        outline(l);
+        labelBox(l);
         glyphs += l.glyphs.size();
         o.labels.push_back(std::move(l));
     }
@@ -1043,7 +1115,7 @@ static void placeLabels(nitroosm &o, const Doc &d) {
         }
         if (!place(l, sh.adv, o.w, o.h, occ, boxes)) continue;
         for (const nd::Box &b : boxes) occ.add(b);
-        outline(l);
+        labelBox(l);
         glyphs += l.glyphs.size();
         o.labels.push_back(std::move(l));
     }
@@ -1097,9 +1169,10 @@ static void placeLabels(nitroosm &o, const Doc &d) {
             if (len / 2 - k >= need / 2) at.push_back(len / 2 - k);
             if (len / 2 + k <= len - need / 2) at.push_back(len / 2 + k);
         }
-        for (double mid : at) {
+        // (the name with its middle at mid along the street, if it fits there)
+        auto tryAt = [&](double mid) {
             Pt m = c.line.at(mid);   // (off the page: no glyph of it could be on it)
-            if (m.x < 0 || m.y < 0 || m.x > o.w || m.y > o.h) continue;
+            if (m.x < 0 || m.y < 0 || m.x > o.w || m.y > o.h) return false;
             double s0 = mid - sh.length / 2, s1 = mid + sh.length / 2;
             bool back = c.line.at(s1).x < c.line.at(s0).x;   // (it runs right to left there: walked backwards, upright)
             Label l;
@@ -1119,11 +1192,20 @@ static void placeLabels(nitroosm &o, const Doc &d) {
                 l.glyphs.push_back({sh.faces[i], sh.cps[i], (float)p.x + ox, (float)p.y + oy, ang, size});
                 pos += sh.adv[i];
             }
-            if (!ok || !place(l, sh.adv, o.w, o.h, occ, boxes)) continue;
+            if (!ok || !place(l, sh.adv, o.w, o.h, occ, boxes)) return false;
             for (const nd::Box &b : boxes) occ.add(b);
-            outline(l);
+            labelBox(l);
             glyphs += l.glyphs.size();
             o.labels.push_back(std::move(l));
+            return true;
+        };
+        // (where it meets another name or bends too sharply: moved along the street a size at a time, either way, up to
+        // half the spacing; a short street crossed in its middle still gets its name)
+        for (double mid : at) {
+            for (int k = 0; (k + 1) / 2 * size <= spacing / 2; k++) {
+                double m = mid + (k + 1) / 2 * size * (k & 1 ? 1 : -1);   // (mid, then a size further, a size back, ...)
+                if (m >= need / 2 && m <= len - need / 2 && tryAt(m)) break;
+            }
             if (glyphs >= kMaxGlyphs) break;
         }
     }
@@ -1218,14 +1300,16 @@ int nitroosm_render(nitroosm *osm, int page, uint8_t *bgra, int w, int h, size_t
     // the names: over everything, a white halo under the letters; left out while smaller than 4 pixels (unreadable)
     plutovg_canvas_set_fill_rule(c, PLUTOVG_FILL_RULE_NON_ZERO);
     plutovg_canvas_set_dash(c, 0, nullptr, 0);
+    Path path = newPath(), glyph = newPath();
     for (const Label &l : osm->labels) {
         if ((++n & 255) == 0 && cancelled && cancelled(ctx)) return 1;
         if (l.size * scale < 4 || !nd::touches(view, l.box.x0, l.box.y0, l.box.x1, l.box.y1)) continue;
+        labelPath(l, path.get(), glyph.get());
         nd::setRgba(c, l.halo, 0.6f);
         plutovg_canvas_set_line_width(c, 0.15f * l.size);
-        plutovg_canvas_stroke_path(c, l.path.get());
+        plutovg_canvas_stroke_path(c, path.get());
         nd::setRgba(c, l.text);
-        plutovg_canvas_fill_path(c, l.path.get());
+        plutovg_canvas_fill_path(c, path.get());
     }
     return 0;
 }
