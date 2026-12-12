@@ -21,6 +21,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -48,6 +49,20 @@ struct Tags {
         return v && !strcmp(v, value);
     }
 };
+
+// The tag keys the drawing asks for (classify and what it calls, areaNameKind, placeKind, features): of a way's tags
+// the reader keeps only these, and of the nodes' tags only the places' (the one kind of node read). Of a city's tags
+// most are others - addresses, sources, opening hours: 60 % of Budapest's way tags, and 437 000 of its 439 000 tagged
+// nodes are no places - a seventh of the loading and of the memory. A key asked for anywhere must be in this list.
+// A relation's tags are all kept: they are few, and whether one has any but its type tells an old-style multipolygon.
+bool keptKey(const char *s, size_t n) {
+    static constexpr std::string_view keys[] = {"name",     "highway", "building", "landuse", "natural", "leisure",  "amenity", "waterway",
+                                                "water",    "layer",   "tunnel",   "bridge",  "service", "surface",  "area",    "covered",
+                                                "railway",  "public_transport", "boundary", "admin_level", "place", "type"};
+    for (std::string_view k : keys)
+        if (k.size() == n && !memcmp(k.data(), s, n)) return true;
+    return false;
+}
 
 struct Way {
     int64_t id;
@@ -119,7 +134,7 @@ void addBounds(Doc &doc, double s, double w, double n, double e);
 
 struct Doc {
     IdTable<LatLon> nodes;
-    std::unordered_map<int64_t, Tags> nodeTags;   // (the tagged nodes)
+    std::unordered_map<int64_t, Tags> nodeTags;   // (the places among the nodes: the only nodes whose tags are read)
     std::vector<Way> ways;
     IdTable<size_t> wayIndex;
     std::vector<Relation> rels;
@@ -256,7 +271,7 @@ struct Reader {
     void startChild(const xmlChar *n, const Attrs &a) {
         if (top == kOther) return;
         if (n == names[nTag]) {
-            tags.kv.emplace_back(a.str(nK), a.str(nV));
+            if (top == kRelation || (a.b[nK] && keptKey(a.b[nK], (size_t)(a.e[nK] - a.b[nK])))) tags.kv.emplace_back(a.str(nK), a.str(nV));
             return;
         }
         int64_t ref;
@@ -288,7 +303,7 @@ struct Reader {
         member = false;
     }
     void endTop() {
-        if (top == kNode && !tags.kv.empty()) doc.nodeTags[id] = takeTags();
+        if (top == kNode && tags.get("place")) doc.nodeTags[id] = takeTags();
         if (top == kWay && !doc.wayIndex.count(id)) {   // (the first of two with one id)
             doc.wayIndex[id] = doc.ways.size();
             doc.ways.push_back(Way{id, std::vector<int64_t>(nds.begin(), nds.end()), takeTags()});
@@ -439,6 +454,7 @@ bool isPbf(const char *data, size_t len) {   // (a BlobHeader first, of type OSM
 // A block's coordinates (nanodegrees: offset + granularity * value) and strings.
 struct PbfBlock {
     std::vector<std::pair<const char *, size_t>> strings;
+    std::vector<uint8_t> key;   // (of each string: 1 a key the drawing asks for (keptKey), 2 "place"; 0 not kept)
     int64_t granularity = 100, latOffset = 0, lonOffset = 0;
     std::vector<uint64_t> a, b, c, d, e;   // (the packed arrays of an element, kept between elements)
     // degrees: the one division gives the double strtod gives for the XML's 7 decimals (a PBF draws as its XML)
@@ -451,9 +467,11 @@ struct PbfBlock {
         return fabs(p.lat) <= 90 && fabs(p.lon) <= 180;
     }
     std::string string(uint64_t i) const { return i < strings.size() ? std::string(strings[i].first, strings[i].second) : std::string(); }
-    void tags(const std::vector<uint64_t> &keys, const std::vector<uint64_t> &vals, Tags &t) const {
+    uint8_t keyOf(uint64_t i) const { return i < key.size() ? key[i] : 0; }
+    void tags(const std::vector<uint64_t> &keys, const std::vector<uint64_t> &vals, Tags &t, bool all = false) const {   // (the kept ones)
         t.kv.clear();
-        for (size_t i = 0; i < keys.size() && i < vals.size(); i++) t.kv.emplace_back(string(keys[i]), string(vals[i]));
+        for (size_t i = 0; i < keys.size() && i < vals.size(); i++)
+            if (all || keyOf(keys[i])) t.kv.emplace_back(string(keys[i]), string(vals[i]));
     }
 };
 bool visibleIn(Pb info) {   // (an Info's visible: false only in a history file's deleted versions)
@@ -486,7 +504,7 @@ void pbfNode(Pb m, PbfBlock &k, Doc &doc) {
     if (k.a.empty()) return;
     Tags t;
     k.tags(k.a, k.b, t);
-    doc.nodeTags[id] = std::move(t);
+    if (t.get("place")) doc.nodeTags[id] = std::move(t);
 }
 void pbfDense(Pb m, PbfBlock &k, Doc &doc) {   // (ids, coordinates as deltas; tags as key, value, ..., 0 for each)
     int f, w;
@@ -509,8 +527,12 @@ void pbfDense(Pb m, PbfBlock &k, Doc &doc) {   // (ids, coordinates as deltas; t
     for (size_t i = 0; i < n; i++) {
         addDelta(id, k.a[i]), addDelta(lat, k.b[i]), addDelta(lon, k.c[i]);
         Tags t;
-        for (; kv + 1 < k.d.size() && k.d[kv]; kv += 2) t.kv.emplace_back(k.string(k.d[kv]), k.string(k.d[kv + 1]));
-        kv++;   // (its 0)
+        size_t end = kv;   // (its tags' end; a place's are kept)
+        bool place = false;
+        for (; end + 1 < k.d.size() && k.d[end]; end += 2) place = place || k.keyOf(k.d[end]) == 2;
+        for (; place && kv < end; kv += 2)
+            if (k.keyOf(k.d[kv])) t.kv.emplace_back(k.string(k.d[kv]), k.string(k.d[kv + 1]));
+        kv = end + 1;   // (past its 0)
         LatLon p;
         if ((i < k.e.size() && !k.e[i]) || !k.latLon(lat, lon, p)) continue;
         doc.nodes[id] = p;
@@ -573,7 +595,7 @@ void pbfRelation(Pb m, PbfBlock &k, Doc &doc) {
         addDelta(ref, k.d[i]);
         rel.members.push_back({k.e[i] == 0 ? 'n' : k.e[i] == 1 ? 'w' : k.e[i] == 2 ? 'r' : '?', ref, k.string(k.c[i])});
     }
-    k.tags(k.a, k.b, rel.tags);
+    k.tags(k.a, k.b, rel.tags, true);
     doc.rels.push_back(std::move(rel));
 }
 // a PrimitiveBlock: its string table and coordinate scale (read first: they may follow the groups), then its groups
@@ -598,6 +620,9 @@ bool pbfData(Pb m, PbfBlock &k, Doc &doc) {
         else m.skip(w);
     }
     if (!m.ok || k.granularity <= 0) return false;
+    k.key.assign(k.strings.size(), 0);
+    for (size_t i = 0; i < k.strings.size(); i++)
+        if (keptKey(k.strings[i].first, k.strings[i].second)) k.key[i] = k.strings[i].second == 5 && !memcmp(k.strings[i].first, "place", 5) ? 2 : 1;
     for (Pb g : groups) {
         while (g.next(f, w)) {
             if (f == 1 && w == 2) pbfNode(g.bytes(), k, doc);
