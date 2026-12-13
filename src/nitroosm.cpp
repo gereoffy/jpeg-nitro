@@ -13,6 +13,7 @@
 #include <zstd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <climits>
 #include <cmath>
 #include <cstdlib>
@@ -20,9 +21,11 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <set>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -130,6 +133,12 @@ public:
         return s.v;
     }
     size_t size() const { return used + hasFreeId; }
+    template <class F>
+    void each(F f) const {   // (f(id, value) for every one, in no order)
+        for (const Slot &s : slots)
+            if (s.id != kFree) f(s.id, s.v);
+        if (hasFreeId) f(kFree, freeIdValue);
+    }
     // Room for n values made at once. Growing there by doubling fills, and places every value again in, tables of twice
     // the last one's size in all: a tenth of a PBF's loading.
     void reserve(size_t n) {
@@ -145,11 +154,117 @@ public:
     }
 };
 
+// The nodes' places by id. The files give their nodes in ascending id order - a PBF in blocks of 8000 - so they are
+// kept as they come, in runs, each run two arrays of its own (ids, places): nothing is placed again or left empty
+// (the one hash table of them all, made for the file's size, was 1.4 to 2.8 times its data: a city's 400 MB for 145),
+// and a thread can make a block's run by itself (readPbf). An id is found by two binary searches, the run by its first
+// id and the id in the run: 53 ns against the hash table's 15. But a way's next node is most often the next id or one
+// of the same run (four of five), so the last one found is tried first: 35 ns, and a load takes as long as before.
+// A file whose nodes are not in order (an Overpass answer sorted by place, nodes written on the ways): at the first id
+// that does not come above the ones before, they all go into a hash table, made for the file's size as before.
+class NodeRuns {
+    struct Run {
+        std::vector<int64_t> ids;   // (ascending)
+        std::vector<LatLon> pos;
+    };
+    static constexpr size_t kRun = 8192;      // (a run's nodes at most, where no block says how many come)
+    std::vector<Run> runs;                    // (ascending too: a run's ids are all above those of the run before)
+    std::vector<int64_t> firsts;              // (each run's first id: the run is looked for among these)
+    IdTable<LatLon> hash;                     // (all of them, once an id came out of order)
+    int64_t maxId = INT64_MIN;                // (the runs' last id)
+    size_t used = 0, room = kRun, expected = 0;
+    bool fresh = true, hashed = false;        // (fresh: the next node starts a run)
+    mutable size_t lastRun = 0, lastAt = 0;   // (where the last one was found)
+
+    // the last of n ascending ids (n > 0) that is not above id, the first if they all are: no branch to guess
+    static const int64_t *floorOf(const int64_t *b, size_t n, int64_t id) {
+        while (n > 1) {
+            const size_t half = n / 2;
+            b = b[half] <= id ? b + half : b;
+            n -= half;
+        }
+        return b;
+    }
+    const LatLon *inRuns(int64_t id) const {
+        if (runs.empty()) return nullptr;
+        const Run &l = runs[lastRun];
+        const size_t n = l.ids.size();
+        if (lastAt + 1 < n && l.ids[lastAt + 1] == id) return &l.pos[++lastAt];
+        if (lastAt && l.ids[lastAt - 1] == id) return &l.pos[--lastAt];
+        size_t at = lastRun;   // (in the same run still? Then the run is not looked for)
+        if (id < l.ids[0] || id > l.ids[n - 1]) at = (size_t)(floorOf(firsts.data(), firsts.size(), id) - firsts.data());
+        const Run &r = runs[at];
+        const int64_t *b = floorOf(r.ids.data(), r.ids.size(), id);
+        if (*b != id) return nullptr;
+        lastRun = at, lastAt = (size_t)(b - r.ids.data());
+        return &r.pos[lastAt];
+    }
+    void toHash() {   // (the runs into the hash table, in their order: of an id twice the later place stays)
+        hash.reserve(std::max(expected, used));
+        for (Run &r : runs) {
+            for (size_t j = 0; j < r.ids.size(); j++) hash[r.ids[j]] = r.pos[j];
+            std::vector<int64_t>().swap(r.ids), std::vector<LatLon>().swap(r.pos);
+        }
+        runs.clear(), firsts.clear();
+        hashed = true;
+    }
+
+public:
+    void expect(size_t n) { expected = n; }   // (about as many will come: the hash table's size, if it comes to one)
+    // (a block of n nodes comes: a run of its own, made that large at once)
+    void newRun(size_t n) { fresh = true, room = std::max<size_t>(1, std::min(n, kRun)); }
+    // (not for two threads at once: it remembers where the last one was found)
+    const LatLon *find(int64_t id) const { return hashed ? hash.find(id) : inRuns(id); }
+    bool count(int64_t id) const { return find(id) != nullptr; }
+    LatLon &operator[](int64_t id) {   // (a value-initialised one if absent)
+        if (!hashed) {
+            if (id > maxId) {
+                if (fresh || runs.back().ids.size() >= kRun) {
+                    runs.emplace_back(), firsts.push_back(id);
+                    runs.back().ids.reserve(room), runs.back().pos.reserve(room);
+                    fresh = false;
+                }
+                Run &r = runs.back();
+                r.ids.push_back(id), r.pos.emplace_back();
+                maxId = id, used++;
+                return r.pos.back();
+            }
+            if (const LatLon *q = inRuns(id)) return const_cast<LatLon &>(*q);   // (a node written twice)
+            toHash();
+        }
+        return hash[id];
+    }
+    // Another's nodes, read after these: its runs as they are where they all come above every id here (a file's
+    // blocks in order), node by node otherwise - as if read in turn, the later one of an id stays.
+    void take(NodeRuns &&o) {
+        if (!o.hashed && o.runs.empty()) return;
+        if (!hashed && !o.hashed && o.runs.front().ids.front() > maxId) {
+            for (Run &r : o.runs) {
+                firsts.push_back(r.ids.front()), used += r.ids.size();
+                runs.push_back(std::move(r));
+            }
+            maxId = runs.back().ids.back(), fresh = true;
+            return;
+        }
+        if (o.hashed) o.hash.each([&](int64_t id, const LatLon &q) { (*this)[id] = q; });
+        else
+            for (const Run &r : o.runs)
+                for (size_t j = 0; j < r.ids.size(); j++) {
+                    if (hashed && j + kAhead < r.ids.size()) hash.prefetch(r.ids[j + kAhead]);
+                    (*this)[r.ids[j]] = r.pos[j];
+                }
+    }
+    size_t size() const { return hashed ? hash.size() : used; }
+    void prefetch(int64_t id) const {   // (only a hash table's slots wait for memory)
+        if (hashed) hash.prefetch(id);
+    }
+};
+
 struct Doc;
 void addBounds(Doc &doc, double s, double w, double n, double e);
 
 struct Doc {
-    IdTable<LatLon> nodes;
+    NodeRuns nodes;
     std::unordered_map<int64_t, Tags> nodeTags;   // (the places among the nodes: the only nodes whose tags are read)
     std::vector<Way> ways;
     IdTable<size_t> wayIndex;
@@ -541,6 +656,7 @@ void pbfDense(Pb m, PbfBlock &k, Doc &doc) {   // (ids, coordinates as deltas; t
     int64_t id = 0, lat = 0, lon = 0;
     size_t kv = 0, n = std::min(k.a.size(), std::min(k.b.size(), k.c.size()));
     for (size_t i = 0; i < n; i++) addDelta(id, k.a[i]), k.a[i] = (uint64_t)id;   // (the ids first: their slots asked for ahead)
+    doc.nodes.newRun(n);
     for (size_t i = 0; i < n; i++) {
         if (i + kAhead < n) doc.nodes.prefetch((int64_t)k.a[i + kAhead]);
         id = (int64_t)k.a[i], addDelta(lat, k.b[i]), addDelta(lon, k.c[i]);
@@ -672,6 +788,7 @@ bool pbfHeader(Pb m, Doc &doc) {
     }
     return m.ok;
 }
+constexpr uint64_t kPbfBlockMax = (uint64_t)64 << 20;   // (a block unpacked, at most: the format's are 32 MB)
 // a Blob's data unpacked (raw, zlib, zstd) into buf, or where it is; false if damaged or packed another way
 bool pbfBlob(Pb m, std::vector<uint8_t> &buf, Pb &out) {
     int f, w;
@@ -685,7 +802,7 @@ bool pbfBlob(Pb m, std::vector<uint8_t> &buf, Pb &out) {
         else if (f == 7 && w == 2) zstdData = m.bytes(), zs = true;
         else m.skip(w);
     }
-    if (!m.ok || (!zl && !zs) || size > ((uint64_t)64 << 20)) return false;   // (the format's blocks are 32 MB at most)
+    if (!m.ok || (!zl && !zs) || size > kPbfBlockMax) return false;
     buf.resize(size);
     if (zl) {
         uLongf n = (uLongf)size;
@@ -698,18 +815,74 @@ bool pbfBlob(Pb m, std::vector<uint8_t> &buf, Pb &out) {
     return true;
 }
 
+// a Blob's size unpacked as it states it: the memory unpacking it takes (0: not packed, or damaged)
+size_t pbfBlobSize(Pb m) {
+    int f, w;
+    uint64_t size = 0;
+    while (m.next(f, w)) {
+        if (f == 1 && w == 2) return 0;
+        if (f == 2 && w == 0) size = m.varint();
+        else m.skip(w);
+    }
+    return m.ok ? (size_t)std::min(size, kPbfBlockMax) : 0;
+}
+// a PrimitiveBlock of nodes alone (dense or plain)? One with a way or a relation in it is read in the file's order.
+bool pbfOnlyNodes(Pb m) {
+    int f, w;
+    bool any = false;
+    while (m.next(f, w)) {
+        if (f == 2 && w == 2) {
+            Pb g = m.bytes();
+            int a, b;
+            while (g.next(a, b)) {
+                if (a == 3 || a == 4) return false;
+                any = any || ((a == 1 || a == 2) && b == 2);
+                g.skip(b);
+            }
+            if (!g.ok) return false;
+        } else m.skip(w);
+    }
+    return m.ok && any;
+}
+std::atomic<int> gThreads{0};   // (nitroosm_set_threads)
+// A block of the file in a thread's hands (readPbf).
+struct PbfPiece {
+    std::vector<uint8_t> buf;   // (its data unpacked, where it was packed)
+    Pb block{nullptr, nullptr};
+    std::unique_ptr<Doc> nodes;   // (of a block of nodes alone: what the thread read of it; read: all of it)
+    bool ok = false, read = false, threw = false;
+};
+// A block unpacked and, if it holds nodes alone, read - into a document of its own, which readPbf takes in the file's
+// order. Any thread's: it touches the piece alone, and throws nothing (a thread has nobody to catch it).
+void pbfPiece(Pb blob, PbfPiece &q) {
+    try {
+        if (!pbfBlob(blob, q.buf, q.block)) return;
+        q.ok = true;
+        if (!pbfOnlyNodes(q.block)) return;
+        PbfBlock k;
+        q.nodes.reset(new Doc);
+        q.read = pbfData(q.block, k, *q.nodes);
+    } catch (...) {
+        q.threw = true;
+    }
+}
+
 // The elements of a PBF file: a 4-byte big-endian length, a BlobHeader (the blob's type and size), the Blob, again
 // and again. false: not one (its first blob is no OSMHeader, or the header needs what is not read). A damaged or
 // cut-off file: the blocks before the damage.
+// The data blocks stand each by itself (its own strings, its own running ids), so a window of them at a time goes to
+// threads (started for the window, as nitrocdr's for a document's pictures): each block is unpacked there, and the
+// blocks of nodes alone - three of four in an extract - are read there too. The window is then taken in the file's
+// order: the nodes' runs as they are, the ways and relations read here, one after another, as their order in the
+// document is the file's.
 bool readPbf(const char *data, size_t len, Doc &doc) {
     const uint8_t *p = (const uint8_t *)data, *end = p + len;
-    std::vector<uint8_t> buf;
-    PbfBlock k;
+    std::vector<Pb> blobs;   // (the data blocks' blobs, in the file's order)
     size_t unpacked = 0;
     bool header = false;
-    // (the nodes' table made at once for about as many as the file holds - a node for every 9 to 12 bytes of Geofabrik's
-    // and BBBike's extracts; with more it grows as before, with far fewer it is larger than it need be)
-    doc.nodes.reserve(len / 10);
+    // (about as many nodes as the file holds - one for every 9 to 12 bytes of Geofabrik's and BBBike's extracts: the
+    // size of their hash table, made at once, if they turn out not to be in id order)
+    doc.nodes.expect(len / 10);
     while (end - p >= 4) {
         uint32_t hl = (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3];
         p += 4;
@@ -724,14 +897,56 @@ bool readPbf(const char *data, size_t len, Doc &doc) {
             else if (f == 3 && w == 0) size = h.varint();
             else h.skip(w);
         if (!h.ok || size > (uint64_t)(end - p)) break;
-        Pb blob(p, p + size), block(nullptr, nullptr);
+        Pb blob(p, p + size);
         p += size;
         if (!header) {
+            std::vector<uint8_t> buf;
+            Pb block(nullptr, nullptr);
             if (type != "OSMHeader" || !pbfBlob(blob, buf, block) || !pbfHeader(block, doc)) return false;
             header = true;
-        } else if (type != "OSMData") continue;   // (another kind: skipped, as the format says)
-        else if (!pbfBlob(blob, buf, block) || !pbfData(block, k, doc)) break;
-        unpacked += (size_t)(block.end - block.p);
+            unpacked += (size_t)(block.end - block.p);
+        } else if (type == "OSMData") blobs.push_back(blob);   // (another kind: skipped, as the format says)
+    }
+    // (the threads: as many as -j allows, else the CPU's, eight at most - four already gain nearly all there is, the
+    // ways being read on one. A window: eight blocks a thread, and no more than one block's limit of unpacked data in
+    // all - a file of blocks that unpack to the limit takes the memory it took read one by one)
+    size_t threads = (size_t)gThreads.load();
+    if (!threads) threads = std::min(8u, std::max(1u, std::thread::hardware_concurrency()));
+    const size_t most = 8 * threads;
+    PbfBlock k;
+    bool good = true;
+    for (size_t at = 0; at < blobs.size() && good;) {
+        size_t n = 0, bytes = 0;
+        for (; n < most && at + n < blobs.size(); n++) {
+            const size_t b = pbfBlobSize(blobs[at + n]);
+            if (n && bytes + b > kPbfBlockMax) break;
+            bytes += b;
+        }
+        std::vector<PbfPiece> pieces(n);
+        std::atomic<size_t> next{0};
+        auto work = [&] {   // (each thread takes the next block of the window)
+            for (size_t i; (i = next++) < n;) pbfPiece(blobs[at + i], pieces[i]);
+        };
+        std::vector<std::thread> pool;
+        pool.reserve(std::min(threads, n));
+        try {
+            for (size_t t = 1; t < std::min(threads, n); t++) pool.emplace_back(work);
+        } catch (...) {   // (no more threads to be had: the ones started and this one do it)
+        }
+        work();
+        for (std::thread &t : pool) t.join();
+        for (size_t i = 0; i < n && good; i++) {
+            PbfPiece &q = pieces[i];
+            if (q.threw) throw std::bad_alloc();   // (no memory for it, as when read in turn: nitroosm_load's to catch)
+            good = q.ok;
+            if (good && q.nodes) {
+                doc.nodes.take(std::move(q.nodes->nodes));
+                for (auto &t : q.nodes->nodeTags) doc.nodeTags[t.first] = std::move(t.second);
+                good = q.read;   // (of a damaged one, the nodes before the damage)
+            } else if (good) good = pbfData(q.block, k, doc);
+            if (good) unpacked += (size_t)(q.block.end - q.block.p);
+        }
+        at += n;
     }
     doc.xmlBytes = 10 * unpacked;   // (the glyph budget's size: its XML would be about ten times its blocks unpacked)
     return header;
@@ -760,9 +975,9 @@ bool readOsm(const char *data, size_t len, Doc &doc, size_t memoryMax = INT_MAX)
     // (libxml2 reading the file as it goes: up to 2 GB straight from memory, above that through feed, gzip'd through
     // gzFeed)
     const bool direct = !gz && len <= std::min(memoryMax, (size_t)INT_MAX);
-    // (the nodes' table made at once, as for a PBF: an export has a node for every 260 bytes or so, ways and all, a
+    // (about as many nodes as it holds, as for a PBF: an export has a node for every 260 bytes or so, ways and all, a
     // gzip'd one for every 26)
-    doc.nodes.reserve(len / (gz ? 25 : 250));
+    doc.nodes.expect(len / (gz ? 25 : 250));
     r.ctxt = direct ? xmlNewSAXParserCtxt(&sax, &r)
                     : xmlCreateIOParserCtxt(&sax, &r, gz ? gzFeed : feed, nullptr, gz ? (void *)&g : (void *)&f, XML_CHAR_ENCODING_NONE);
     if (!r.ctxt) return false;
@@ -2404,6 +2619,8 @@ nitroosm *nitroosm_load(const void *data, size_t len) {
 }
 
 void nitroosm_free(nitroosm *osm) { delete osm; }
+
+void nitroosm_set_threads(int n) { gThreads = n > 0 ? n : 0; }
 
 int nitroosm_pages(const nitroosm *osm) { return osm ? 1 : 0; }
 

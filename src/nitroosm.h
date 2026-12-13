@@ -23,6 +23,9 @@ typedef struct nitroosm nitroosm;
 // OpenStreetMap data or nothing in it is drawn.
 nitroosm *nitroosm_load(const void *data, size_t len);
 void nitroosm_free(nitroosm *osm);
+// The threads loading may read a .osm.pbf's blocks with (the viewers' -j; 0, the default: as many as the CPU's
+// threads). Any thread.
+void nitroosm_set_threads(int n);
 
 int nitroosm_pages(const nitroosm *osm);   // 1 (0 for NULL)
 // The background setting of the other drawings: kept, but a map is drawn on its own paper.

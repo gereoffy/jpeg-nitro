@@ -406,6 +406,7 @@ void nv_vector_set_threads(int n) {
     atomic_store(&g_threads, n > 0 ? n : 0);
 #ifdef NV_VECTOR
     nitrocdr_set_threads(n);   // (a CorelDRAW / Visio document's pictures, decoded while it loads)
+    nitroosm_set_threads(n);   // (a PBF map's blocks, read while it loads)
 #endif
 }
 
