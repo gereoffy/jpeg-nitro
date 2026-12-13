@@ -59,7 +59,7 @@ struct Tags {
 bool keptKey(const char *s, size_t n) {
     static constexpr std::string_view keys[] = {"name",     "highway", "building", "landuse", "natural", "leisure",  "amenity", "waterway",
                                                 "water",    "layer",   "tunnel",   "bridge",  "service", "surface",  "area",    "covered",
-                                                "railway",  "boundary", "admin_level", "place", "type"};
+                                                "railway",  "boundary", "admin_level", "place", "type",    "int_name", "name:en", "capital", "population"};
     for (std::string_view k : keys)
         if (k.size() == n && !memcmp(k.data(), s, n)) return true;
     return false;
@@ -1028,10 +1028,49 @@ struct Feature {
     bool seaAround = false;   // (if those give no ring, the whole page is sea: the file's coast is islands)
 };
 
+// What a name is written in: 0 Latin letters alone (with their extensions, the digits, punctuation and symbols),
+// 1 Greek or Cyrillic among them, 2 another script's. This reader sets a letter after a letter from the left, each as
+// the font has it: right for the first two, and for nothing else - Arabic came out as its letters unjoined, in
+// reverse, read by nobody.
+int scriptOf(std::string_view n) {
+    int script = 0;
+    for (size_t i = 0; i < n.size() && script < 2;) {
+        uint32_t c = (unsigned char)n[i++];
+        int more = c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : c >= 0xc0 ? 1 : 0;
+        if (more) c &= 0x3f >> more;
+        for (; more && i < n.size() && (n[i] & 0xc0) == 0x80; more--) c = c << 6 | (n[i++] & 0x3f);
+        const bool latin = c < 0x370 || (c >= 0x1e00 && c < 0x1f00) || (c >= 0x2000 && c < 0x2c00) || (c >= 0x2c60 && c < 0x2c80) || (c >= 0xa720 && c < 0xa800);
+        const bool greekCyrillic = (c >= 0x370 && c < 0x530) || (c >= 0x1f00 && c < 0x2000) || (c >= 0xa640 && c < 0xa6a0);
+        script = std::max(script, latin ? 0 : greekCyrillic ? 1 : 2);
+    }
+    return script;
+}
+// The name written on the map, empty if none. The user's order: the int_name (the international one) if there is one;
+// the name if it is in Latin letters; the English name; the name if it is Greek or Cyrillic; else none - a name this
+// reader cannot write (scriptOf) is left out, what it names is drawn all the same.
+// An int_name may list its variants ("Salib, Salb", "Al Jari;Al Jiri;Jivi" in the Gulf states' data): the first of them.
+std::string_view labelName(const Tags &t) {
+    auto tag = [&](const char *key) {
+        const char *v = t.get(key);
+        return v ? std::string_view(v) : std::string_view();
+    };
+    std::string_view n = tag("int_name");
+    n = n.substr(0, n.find_first_of(";,"));
+    while (!n.empty() && n.front() == ' ') n.remove_prefix(1);
+    while (!n.empty() && n.back() == ' ') n.remove_suffix(1);
+    if (!n.empty() && scriptOf(n) < 2) return n;
+    const std::string_view name = tag("name");
+    const int script = name.empty() ? 2 : scriptOf(name);
+    if (script == 0) return name;
+    n = tag("name:en");
+    if (!n.empty() && scriptOf(n) < 2) return n;
+    return script == 1 ? name : std::string_view();
+}
+
 // The kinds of area whose name is written in it (OSM Carto's: their text colours): 0 none.
 enum { kNameNone, kNameSquare, kNamePark, kNameWater };
 int areaNameKind(const Tags &t) {
-    if (!t.get("name") || !*t.get("name")) return kNameNone;
+    if (labelName(t).empty()) return kNameNone;
     if (t.is("natural", "water") || t.get("water") || t.is("waterway", "riverbank") || t.is("landuse", "reservoir") || t.is("landuse", "basin")) return kNameWater;
     if (t.is("leisure", "park") || t.is("leisure", "garden") || t.is("landuse", "forest") || t.is("natural", "wood")) return kNamePark;
     if (t.is("highway", "pedestrian")) return kNameSquare;
@@ -1311,6 +1350,12 @@ constexpr float kLabelMinM = 4.0f;       // (a path's - its line is a metre wide
 // streets, a quarter of that zoom's drawing time for nothing -; one zoom step (the square root of 2) further in they
 // can: the user's, on Budapest's map.
 constexpr float kLabelMinPx = 5.66f;
+// The most a large page's names grow by (labelScale). The growth is the streets': theirs readable at 1600 %. On a
+// country's page no zoom shows a street's name on its street, and the places' names, grown with them, covered the map
+// (the Gulf states', 2700 km: every name 103 times its size, a suburb's 65 pixels at 1600 % with the next suburb 70
+// pixels away). The user's: a largest factor - 25, after 50 was tried on that map's Dubai: a city's name 27 pixels
+// at 1600 %, a suburb's 16. A country's whole page shows no name then; they come as it is zoomed into.
+constexpr double kLabelMaxScale = 25;
 // The smallest letters that get their white halo. Under smaller ones it is hardly more than a pixel on each side,
 // and stroking the letters' outlines for it was nine tenths of the names' time (the user's, from pictures side by
 // side: it cannot be seen under 16 pixels).
@@ -1620,7 +1665,7 @@ static void features(const Doc &d, std::vector<Feature> &out) {
         if (s && s->layer == kBoundary) continue;   // (below, once)
         if (!s) continue;
         Feature f{s, layerOf(w.tags), yes(w.tags.get("bridge")), runs(d, w.nds), {}, {}, 0};
-        if (s->area && (f.nameKind = areaNameKind(w.tags))) f.name = w.tags.get("name");
+        if (s->area && (f.nameKind = areaNameKind(w.tags))) f.name = labelName(w.tags);
         if (s->area && f.lines.size() > 1) {   // (an area with nodes missing: its points that are there, one ring)
             std::vector<LatLon> all;
             for (auto &r : f.lines) all.insert(all.end(), r.begin(), r.end());
@@ -1661,7 +1706,7 @@ static void features(const Doc &d, std::vector<Feature> &out) {
         for (int64_t w : ways) pieces.push_back(d.ways[*d.wayIndex.find(w)].nds);
         joinChains(std::move(pieces), closed, open);
         Feature f{s, layerOf(r.tags), false, {}, {}, {}, 0};
-        if ((f.nameKind = areaNameKind(r.tags))) f.name = r.tags.get("name");
+        if ((f.nameKind = areaNameKind(r.tags))) f.name = labelName(r.tags);
         for (auto &c : closed) {
             std::vector<LatLon> ring = points(d, c);
             if (ring.size() >= 3) f.lines.push_back(std::move(ring));
@@ -1809,7 +1854,7 @@ const char *placeKind(const Tags &t, float *size) {
     } table[] = {{"city", 5}, {"town", 4}, {"borough", 3}, {"suburb", 3}, {"village", 3}, {"quarter", 2.5f}, {"neighbourhood", 2},
                  {"square", 1.2f}, {"locality", 1.2f}, {"city_block", 1.2f}, {"hamlet", 1.5f}, {"isolated_dwelling", 1.2f}};
     const char *p = t.get("place");
-    if (!p || !t.get("name")) return nullptr;
+    if (!p || labelName(t).empty()) return nullptr;
     for (const auto &e : table)
         if (!strcmp(p, e.kind)) return *size = e.size, p;
     return nullptr;
@@ -1853,7 +1898,7 @@ static void placeLabels(nitroosm &o, const Doc &d) {
     // nv_vector_page_size - the smallest names, a path's, are 10 pixels at least; if not, every name grows by one factor;
     // at 800 % they came out twice too large)
     const double side = std::max(o.w, o.h), full = side < 1024 ? 1024 / side : side > 4096 ? 4096 / side : 1;
-    o.labelScale = (float)std::max(1.0, 10 / (16 * full * kLabelMinM));
+    o.labelScale = (float)std::min(kLabelMaxScale, std::max(1.0, 10 / (16 * full * kLabelMinM)));
     const float base = kLabelOfWidth * kResidentialPx * z17(o) * o.labelScale;   // (a residential street's names)
     if (!readable(1.5f * base)) return;   // (the largest: a suburb's, a main road's)
     std::lock_guard<std::mutex> lock(nf_lock());
@@ -1865,13 +1910,30 @@ static void placeLabels(nitroosm &o, const Doc &d) {
         std::string name;
         float size;
         uint32_t text;   // (grey for a town's, a district's ...: not taken for a street's name; a square's dark)
+        bool capital;        // (a country's: capital=yes)
+        double population;   // (0 if not given)
+        bool district;       // (a borough: a city's district, as large as a suburb's name)
     };
-    auto placeText = [](const Tags &t) { return t.is("place", "square") ? 0xff222222u : 0xff777777u; };
     std::vector<Place> places;
+    auto addPlace = [&](const Pt &at, const Tags &t, float size) {
+        // (a settlement's alone: among a city's parts it put a district's number - "VII. kerulet", counted - before the
+        // name its people call the place by, "Erzsebetvaros", not counted: the user's)
+        double population = 0;
+        const bool settlement = t.is("place", "city") || t.is("place", "town") || t.is("place", "village") || t.is("place", "hamlet");
+        if (const char *p = settlement ? t.get("population") : nullptr)
+            for (; *p && population < 1e12; p++) {   // ("1312947"; "1 312 947" and "1,312,947" are written too)
+                if (*p >= '0' && *p <= '9') population = population * 10 + (*p - '0');
+                else if (*p != ' ' && *p != ',') break;
+            }
+        // (a country's capital stands out: its name larger by a zoom step's worth - there a step before the other
+        // cities' -, and dark where theirs are grey)
+        const bool capital = t.is("capital", "yes");
+        places.push_back({at, std::string(labelName(t)), capital ? size * 1.4f : size, capital || t.is("place", "square") ? 0xff222222u : 0xff777777u, capital, population, t.is("place", "borough")});
+    };
     for (const auto &n : d.nodeTags) {
         float size;
         const LatLon *q = d.nodes.find(n.first);
-        if (q && placeKind(n.second, &size)) places.push_back({project(q->lat, q->lon, o.frame), n.second.get("name"), size, placeText(n.second)});
+        if (q && placeKind(n.second, &size)) addPlace(project(q->lat, q->lon, o.frame), n.second, size);
     }
     auto boxMiddle = [&](const std::vector<int64_t> &nds, Pt &c) {
         double x0 = 1e30, y0 = 1e30, x1 = -1e30, y1 = -1e30;
@@ -1887,7 +1949,7 @@ static void placeLabels(nitroosm &o, const Doc &d) {
     for (const Way &w : d.ways) {
         float size;
         Pt c;
-        if (placeKind(w.tags, &size) && boxMiddle(w.nds, c)) places.push_back({c, w.tags.get("name"), size, placeText(w.tags)});
+        if (placeKind(w.tags, &size) && boxMiddle(w.nds, c)) addPlace(c, w.tags, size);
     }
     // (a relation's: at its label node, else its admin centre, else the middle of its ways if all are in the file -
     // not of a few of a district's ways an export happened to hold)
@@ -1900,7 +1962,7 @@ static void placeLabels(nitroosm &o, const Doc &d) {
             for (const Member &m : r.members)
                 if (!mark && m.type == 'n' && m.role == role && d.nodes.count(m.ref)) mark = d.nodes.find(m.ref);
         if (mark) {
-            places.push_back({project(mark->lat, mark->lon, o.frame), r.tags.get("name"), size, placeText(r.tags)});
+            addPlace(project(mark->lat, mark->lon, o.frame), r.tags, size);
             continue;
         }
         std::vector<int64_t> nds;
@@ -1911,12 +1973,17 @@ static void placeLabels(nitroosm &o, const Doc &d) {
                 nds.insert(nds.end(), v.begin(), v.end());
             } else if (m.type == 'w')
                 all = false;
-        if (all && boxMiddle(nds, c)) places.push_back({c, r.tags.get("name"), size, placeText(r.tags)});
+        if (all && boxMiddle(nds, c)) addPlace(c, r.tags, size);
     }
-    // (the larger first; among one size a fixed order, by name and place: which of two names that meet is kept did
-    // depend on the order nodeTags, a hash table, gives its nodes in - another on Linux than on macOS)
+    // (The larger first. Among one size - two cities, say - the one that matters more: a country's capital, then the
+    // more populous; "Al Rayyan" took Doha's room and "Bawshar" Muscat's when the alphabet decided. Then a fixed order,
+    // by name and place: which of two names that meet is kept did depend on the order nodeTags, a hash table, gives
+    // its nodes in - another on Linux than on macOS.)
     std::stable_sort(places.begin(), places.end(), [](const Place &a, const Place &b) {
         if (a.size != b.size) return a.size > b.size;
+        if (a.capital != b.capital) return a.capital;
+        if (a.population != b.population) return a.population > b.population;
+        if (a.district != b.district) return b.district;   // (a part's name, "Erzsebetvaros", before its district's number, "VII. kerulet": the user's)
         if (a.name != b.name) return a.name < b.name;
         return a.at.x != b.at.x ? a.at.x < b.at.x : a.at.y < b.at.y;
     });
@@ -1973,10 +2040,10 @@ static void placeLabels(nitroosm &o, const Doc &d) {
     // streets: the named ways drawn as roads, by name and class, joined into chains; the more important and longer first
     std::map<std::pair<std::string, const Style *>, std::vector<std::vector<int64_t>>> streets;
     for (const Way &w : d.ways) {
-        const char *name = w.tags.get("name");
-        const Style *s = name && *name ? classify(w.tags, w.nds.size() >= 4 && w.nds.front() == w.nds.back(), nullptr) : nullptr;
+        const std::string_view name = labelName(w.tags);
+        const Style *s = !name.empty() ? classify(w.tags, w.nds.size() >= 4 && w.nds.front() == w.nds.back(), nullptr) : nullptr;
         if (!s || s->layer != kRoad || s->area || s->track) continue;   // (a track's name is its line's: on every rail of it)
-        streets[{name, s}].push_back(w.nds);
+        streets[{std::string(name), s}].push_back(w.nds);
     }
     struct Chain {
         const std::string *name;
