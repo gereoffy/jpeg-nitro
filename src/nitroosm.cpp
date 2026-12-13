@@ -2344,33 +2344,59 @@ double nameMiddle(const std::vector<std::vector<Pt>> &rings, const Pt &at, const
 
 }   // namespace
 
-static void placeLabels(nitroosm &o, const Doc &d) {
+// A place's name - a town's, a district's ... - and where it stands on the page.
+struct Place {
+    Pt at;
+    std::string name;
+    float size;
+    uint32_t text;   // (grey for a town's, a district's ...: not taken for a street's name; a square's green, as a park's)
+    bool square;         // (its letters slanted, as a park's)
+    bool capital;        // (a country's: capital=yes)
+    double population;   // (0 if not given)
+    bool district;       // (a borough: a city's district, as large as a suburb's name)
+};
+// A named street on the page: its ways joined end to end.
+struct Chain {
+    const std::string *name;
+    int rank;
+    float size;
+    Polyline line;
+};
+// What the names are placed from, of the document: taken before the items are built (gatherNames), as the document -
+// its nodes above all - is not kept while they are.
+struct NameSources {
+    std::vector<Place> places;   // (the larger first)
+    std::map<std::pair<std::string, const Style *>, std::vector<std::vector<int64_t>>> streets;   // (the chains' names: its keys)
+    std::vector<Chain> chains;   // (the more important and longer first)
+};
+// The names' sizes on a page: whether a size is large enough to read at some zoom, and a residential street's names
+// (base). Sets the factor a large page's names all grow by (o.labelScale).
+struct NameSizes {
+    double maxScale;
+    float base;
+    bool readable(float size) const { return size * maxScale >= kLabelMinPx; }
+    bool any() const { return readable(1.5f * base); }   // (the largest: a suburb's, a main road's)
+};
+static NameSizes nameSizes(nitroosm &o) {
     // (a name no zoom of the viewers shows large enough to read - 3200 % of the page rendered at most 8192 pixels
     // long - is never drawn: not placed either, as on a huge page with no <bounds> a long road would carry thousands)
     const double maxScale = 32.0 * 8192 / std::max(o.w, o.h);
-    auto readable = [&](float size) { return size * maxScale >= kLabelMinPx; };
     // (the user's rule for large pages: at 1600 % of the viewers' full page - its long side 1024 .. 4096 pixels,
     // nv_vector_page_size - the smallest names, a path's, are 10 pixels at least; if not, every name grows by one factor;
     // at 800 % they came out twice too large)
     const double side = std::max(o.w, o.h), full = side < 1024 ? 1024 / side : side > 4096 ? 4096 / side : 1;
     o.labelScale = (float)std::min(kLabelMaxScale, std::max(1.0, 10 / (16 * full * kLabelMinM)));
     const float base = kLabelOfWidth * kResidentialPx * z17(o) * o.labelScale;   // (a residential street's names)
-    if (!readable(1.5f * base)) return;   // (the largest: a suburb's, a main road's)
-    std::lock_guard<std::mutex> lock(nf_lock());
-    Occupied occ(4 * base);
-    std::vector<nd::Box> boxes;
+    return {maxScale, base};
+}
+
+// The places and the named streets of the document, on the page: all the names' placing needs of it.
+static void gatherNames(nitroosm &o, const Doc &d, NameSources &ns) {
+    const NameSizes sizes = nameSizes(o);
+    if (!sizes.any()) return;
+    auto readable = [&](float size) { return sizes.readable(size); };
+    std::vector<Place> &places = ns.places;
     // places first: nodes, then ways and multipolygons at their box's middle
-    struct Place {
-        Pt at;
-        std::string name;
-        float size;
-        uint32_t text;   // (grey for a town's, a district's ...: not taken for a street's name; a square's green, as a park's)
-        bool square;         // (its letters slanted, as a park's)
-        bool capital;        // (a country's: capital=yes)
-        double population;   // (0 if not given)
-        bool district;       // (a borough: a city's district, as large as a suburb's name)
-    };
-    std::vector<Place> places;
     auto addPlace = [&](const Pt &at, const Tags &t, float size) {
         // (a settlement's alone: among a city's parts it put a district's number - "VII. kerulet", counted - before the
         // name its people call the place by, "Erzsebetvaros", not counted: the user's)
@@ -2443,6 +2469,49 @@ static void placeLabels(nitroosm &o, const Doc &d) {
         if (a.name != b.name) return a.name < b.name;
         return a.at.x != b.at.x ? a.at.x < b.at.x : a.at.y < b.at.y;
     });
+    // streets: the named ways drawn as roads, by name and class, joined into chains; the more important and longer first
+    auto &streets = ns.streets;
+    for (const Way &w : d.ways) {
+        const std::string_view name = labelName(w.tags);
+        const Style *s = !name.empty() ? classify(w.tags, w.nds.size() >= 4 && w.nds.front() == w.nds.back(), nullptr) : nullptr;
+        if (!s || s->layer != kRoad || s->area || s->track) continue;   // (a track's name is its line's: on every rail of it)
+        streets[{std::string(name), s}].push_back(w.nds);
+    }
+    std::vector<Chain> &chains = ns.chains;
+    for (auto &st : streets) {
+        std::vector<std::vector<int64_t>> pieces;   // (they go as they are joined: the table keeps the names alone)
+        pieces.swap(st.second);
+        const Style *s = st.first.second;
+        float size = std::max(kLabelMinM, kLabelOfWidth * s->width * z17(o)) * o.labelScale;
+        if (!readable(size)) continue;
+        std::vector<std::vector<int64_t>> closed, open;
+        joinChains(std::move(pieces), closed, open);
+        for (auto *set : {&closed, &open})
+            for (auto &c : *set) {
+                std::vector<Pt> pts;
+                for (int64_t n : c) {
+                    if (const LatLon *q = d.nodes.find(n)) pts.push_back(project(q->lat, q->lon, o.frame));
+                }
+                if (pts.size() >= 2) chains.push_back({&st.first.first, s->rank, size, Polyline(std::move(pts))});
+            }
+    }
+    std::sort(chains.begin(), chains.end(), [](const Chain &a, const Chain &b) {
+        if (a.rank != b.rank) return a.rank > b.rank;
+        if (a.line.length() != b.line.length()) return a.line.length() > b.line.length();
+        return *a.name < *b.name;   // (a fixed order: the same placement every time)
+    });
+}
+
+static void placeLabels(nitroosm &o, NameSources &ns) {
+    const NameSizes sizes = nameSizes(o);
+    if (!sizes.any()) return;
+    auto readable = [&](float size) { return sizes.readable(size); };
+    const float base = sizes.base;
+    std::lock_guard<std::mutex> lock(nf_lock());
+    Occupied occ(4 * base);
+    std::vector<nd::Box> boxes;
+    std::vector<Place> &places = ns.places;   // (places first)
+    const std::vector<Chain> &chains = ns.chains;
     size_t glyphs = 0;
     for (Place &p : places) {
         Shaped sh;
@@ -2522,41 +2591,7 @@ static void placeLabels(nitroosm &o, const Doc &d) {
         o.labels.push_back(std::move(l));
     }
     std::vector<AreaName>().swap(o.areaNames);
-    // streets: the named ways drawn as roads, by name and class, joined into chains; the more important and longer first
-    std::map<std::pair<std::string, const Style *>, std::vector<std::vector<int64_t>>> streets;
-    for (const Way &w : d.ways) {
-        const std::string_view name = labelName(w.tags);
-        const Style *s = !name.empty() ? classify(w.tags, w.nds.size() >= 4 && w.nds.front() == w.nds.back(), nullptr) : nullptr;
-        if (!s || s->layer != kRoad || s->area || s->track) continue;   // (a track's name is its line's: on every rail of it)
-        streets[{std::string(name), s}].push_back(w.nds);
-    }
-    struct Chain {
-        const std::string *name;
-        int rank;
-        float size;
-        Polyline line;
-    };
-    std::vector<Chain> chains;
-    for (auto &st : streets) {
-        const Style *s = st.first.second;
-        float size = std::max(kLabelMinM, kLabelOfWidth * s->width * z17(o)) * o.labelScale;
-        if (!readable(size)) continue;
-        std::vector<std::vector<int64_t>> closed, open;
-        joinChains(st.second, closed, open);
-        for (auto *set : {&closed, &open})
-            for (auto &c : *set) {
-                std::vector<Pt> pts;
-                for (int64_t n : c) {
-                    if (const LatLon *q = d.nodes.find(n)) pts.push_back(project(q->lat, q->lon, o.frame));
-                }
-                if (pts.size() >= 2) chains.push_back({&st.first.first, s->rank, size, Polyline(std::move(pts))});
-            }
-    }
-    std::sort(chains.begin(), chains.end(), [](const Chain &a, const Chain &b) {
-        if (a.rank != b.rank) return a.rank > b.rank;
-        if (a.line.length() != b.line.length()) return a.line.length() > b.line.length();
-        return *a.name < *b.name;   // (a fixed order: the same placement every time)
-    });
+    // streets
     for (const Chain &c : chains) {
         if (glyphs >= o.maxGlyphs) break;
         const float size = c.size;
@@ -2647,7 +2682,8 @@ double antimeridianCut(const std::vector<Feature> &fs) {
 }
 
 static nitroosm *load(const void *data, size_t len) {
-    Doc doc;
+    std::unique_ptr<Doc> whole(new Doc);
+    Doc &doc = *whole;
     if (!readOsm((const char *)data, len, doc)) return nullptr;
     std::vector<Feature> fs;
     features(doc, fs);
@@ -2701,10 +2737,20 @@ static nitroosm *load(const void *data, size_t len) {
     o->frame = frameOf(minlat, minlon, maxlat, maxlon, &o->w, &o->h);
     o->frame.cut = cut;
     if (!(o->w > 0 && o->h > 0 && std::isfinite(o->w) && std::isfinite(o->h))) return nullptr;
+    // (what the names are placed from is taken of the document now, and the document goes: its nodes and ways are not
+    // kept while the items are built - the two together were the most memory a load took)
+    NameSources names;
+    gatherNames(*o, doc, names);
+    whole.reset();
     size_t items = 0;   // (their room made at once: two of what has an edge under its line - a road, a path, a boundary)
     for (const Feature &f : fs) items += !f.style->area && f.style->edge >> 24 ? 2 : 1;
     o->items.reserve(items);
-    for (const Feature &f : fs) addFeature(*o, f);
+    for (Feature &f : fs) {   // (a feature's points go as its items are made)
+        addFeature(*o, f);
+        std::vector<std::vector<LatLon>>().swap(f.lines);
+        std::vector<std::vector<LatLon>>().swap(f.open);
+    }
+    std::vector<Feature>().swap(fs);
     std::stable_sort(o->items.begin(), o->items.end(), [](const Item &a, const Item &b) {
         if (a.group != b.group) return a.group < b.group;
         if (a.group == kSea) return a.rank != b.rank ? a.rank < b.rank : a.size > b.size;   // (the sea, then what is in it)
@@ -2713,7 +2759,7 @@ static nitroosm *load(const void *data, size_t len) {
         if (a.pass != b.pass) return a.pass < b.pass;
         return a.rank < b.rank;
     });
-    placeLabels(*o, doc);
+    placeLabels(*o, names);
     return o.release();
 }
 
