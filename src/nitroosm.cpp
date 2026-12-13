@@ -1929,46 +1929,95 @@ const char *placeKind(const Tags &t, float *size) {
     return nullptr;
 }
 
-// The point of an area's rings (even-odd) on the page farthest from their edges, on a 16 x 16 grid over the part of
-// their box on the page: where its name goes. false: no grid point is in it.
-bool areaPoint(const std::vector<std::vector<Pt>> &rings, double w, double h, Pt &best, double &dist) {
+// The point of an area's rings (even-odd) on the page where its name goes, on a 16 x 16 grid over the part of their
+// box on the page: far from their edges - for a name's box flat times as high as it is wide (1: a circle) the
+// distances across count that much: a wide name goes where the area is wide. Of the points nearly as far as the
+// farthest (nine tenths) the nearest to the area's middle, the mean of the grid's points in it. The user's: a name
+// in the middle of its area. (The farthest, the first of equal ones, it was: left of the middle in a wide park, and
+// at the wide end of a square that narrows - "Blaha Lujza ter" centred there ran 14 m over the road on its right
+// with 36 m of the square free on its left.) false: no grid point is in it.
+bool areaPoint(const std::vector<std::vector<Pt>> &rings, double w, double h, double flat, Pt &best, double &dist) {
     double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
     for (const auto &r : rings)
         for (const Pt &p : r) x0 = std::min(x0, p.x), y0 = std::min(y0, p.y), x1 = std::max(x1, p.x), y1 = std::max(y1, p.y);
     x0 = std::max(x0, 0.0), y0 = std::max(y0, 0.0), x1 = std::min(x1, w), y1 = std::min(y1, h);
     if (!(x0 < x1 && y0 < y1)) return false;
+    auto at = [&](int i, int j) { return Pt{x0 + (x1 - x0) * (i + 0.5) / 16, y0 + (y1 - y0) * (j + 0.5) / 16}; };
+    double deep[256], mx = 0, my = 0, nearest = 1e300;   // (deep: -1 outside the area)
+    int in = 0;
     dist = -1;
     for (int i = 0; i < 16; i++)
         for (int j = 0; j < 16; j++) {
-            Pt q{x0 + (x1 - x0) * (i + 0.5) / 16, y0 + (y1 - y0) * (j + 0.5) / 16};
-            bool in = false;
-            double d = std::min(std::min(q.x, w - q.x), std::min(q.y, h - q.y));   // (the page's edge too)
+            const Pt q = at(i, j);
+            bool inside = false;
+            double d = std::min(std::min(q.x, w - q.x) * flat, std::min(q.y, h - q.y));   // (the page's edge too)
             for (const auto &r : rings)
                 for (size_t k = 0, n = r.size(); k < n; k++) {
                     const Pt &a = r[k], &b = r[(k + 1) % n];
-                    if ((a.y > q.y) != (b.y > q.y) && q.x < a.x + (q.y - a.y) * (b.x - a.x) / (b.y - a.y)) in = !in;
-                    double dx = b.x - a.x, dy = b.y - a.y, l = dx * dx + dy * dy;
-                    double t = l > 0 ? std::max(0.0, std::min(1.0, ((q.x - a.x) * dx + (q.y - a.y) * dy) / l)) : 0;
-                    d = std::min(d, std::hypot(q.x - a.x - t * dx, q.y - a.y - t * dy));
+                    if ((a.y > q.y) != (b.y > q.y) && q.x < a.x + (q.y - a.y) * (b.x - a.x) / (b.y - a.y)) inside = !inside;
+                    double dx = (b.x - a.x) * flat, dy = b.y - a.y, l = dx * dx + dy * dy, qx = (q.x - a.x) * flat;
+                    double t = l > 0 ? std::max(0.0, std::min(1.0, (qx * dx + (q.y - a.y) * dy) / l)) : 0;
+                    d = std::min(d, std::hypot(qx - t * dx, q.y - a.y - t * dy));
                 }
-            if (in && d > dist) best = q, dist = d;
+            deep[i * 16 + j] = inside ? d : -1;
+            if (inside) mx += q.x, my += q.y, in++, dist = std::max(dist, d);
         }
-    return dist >= 0;
+    if (!in) return false;
+    for (int i = 0; i < 16; i++)
+        for (int j = 0; j < 16; j++) {
+            const Pt q = at(i, j);
+            const double d = deep[i * 16 + j], m = std::hypot(q.x - mx / in, q.y - my / in);
+            if (d >= 0 && d >= 0.9 * dist && m < nearest) nearest = m, best = q;
+        }
+    return true;
 }
 
-// An area's width on the horizontal line through a point in it: from the nearest edge on the point's left to the
-// nearest on its right (a hole's too), the page's edges at most.
-double widthAt(const std::vector<std::vector<Pt>> &rings, const Pt &at, double w) {
-    double left = 0, right = w;
+// An area's stretch on the horizontal line through a point: from the nearest edge on the point's left to the nearest
+// on its right (a hole's too), the page's edges at most. false: the point is not in the area (even-odd).
+bool spanAt(const std::vector<std::vector<Pt>> &rings, double x, double y, double w, double &left, double &right) {
+    bool in = false;
+    left = 0, right = w;
     for (const auto &r : rings)
         for (size_t k = 0, n = r.size(); k < n; k++) {
             const Pt &a = r[k], &b = r[(k + 1) % n];
-            if ((a.y > at.y) == (b.y > at.y)) continue;
-            const double x = a.x + (at.y - a.y) * (b.x - a.x) / (b.y - a.y);
-            if (x <= at.x) left = std::max(left, x);
-            else right = std::min(right, x);
+            if ((a.y > y) == (b.y > y)) continue;
+            const double c = a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y);
+            if (c <= x) left = std::max(left, c), in = !in;
+            else right = std::min(right, c);
         }
+    return in;
+}
+// (its width there)
+double widthAt(const std::vector<std::vector<Pt>> &rings, const Pt &at, double w) {
+    double left, right;
+    spanAt(rings, at.x, at.y, w, left, right);
     return right - left;
+}
+
+// Where an area's name has its middle on the row of the point areaPoint gave (a point of a grid: up to a 32nd of the
+// area's box off): the middle of the area's stretch through the point. Where less of the name lies in the area
+// there (a lake with a long arm, a square with a wing), the nearest to it of the quarter steps towards the point
+// with the name in the area within 5 % of the best of them. lines: each line's length and baseline.
+double nameMiddle(const std::vector<std::vector<Pt>> &rings, const Pt &at, const std::vector<std::pair<float, float>> &lines, float size, double w) {
+    double left, right, in[5], best = 0;
+    spanAt(rings, at.x, at.y, w, left, right);
+    const double mid = (left + right) / 2;
+    for (int t = 0; t < 5; t++) {   // (the share of the lines' boxes in the area: 12 x 3 points a line)
+        const double x = mid + (at.x - mid) * t / 4;
+        size_t n = 0;
+        for (const auto &line : lines)
+            for (int i = 0; i < 12; i++)
+                for (int j = 0; j < 3; j++) {
+                    double l, r;
+                    n += spanAt(rings, x + line.first * ((i + 0.5) / 12 - 0.5), line.second - 0.7 * size * (j + 0.5) / 3, w, l, r);
+                }
+        if (t == 0 && n == 36 * lines.size()) return mid;   // (all of it: most names)
+        in[t] = n / (36.0 * lines.size());
+        best = std::max(best, in[t]);
+    }
+    for (int t = 0; t < 4; t++)
+        if (in[t] >= best - 0.05) return mid + (at.x - mid) * t / 4;
+    return at.x;
 }
 
 }   // namespace
@@ -2093,10 +2142,10 @@ static void placeLabels(nitroosm &o, const Doc &d) {
         glyphs += l.glyphs.size();
         o.labels.push_back(std::move(l));
     }
-    // the names of squares, parks and waters, in them (water first, then the larger): horizontal, where the area is
-    // widest from its edges; in two or three lines if it is wider than the area there (lineBreaks). Whether the name
-    // fits in the area is not looked at (the user's: a square's name runs past it on other maps too; "Blaha Lujza
-    // ter", 142 m of letters on a square 104 m wide there, was left out)
+    // the names of squares, parks and waters, in them (water first, then the larger): horizontal, where the area has
+    // room for it near its middle (areaPoint, nameMiddle); in two or three lines if it is wider than the area there
+    // (lineBreaks). Whether the name fits in the area is not looked at (the user's: a square's name runs
+    // past it on other maps too; "Blaha Lujza ter", 142 m of letters on a square 104 m wide there, was left out)
     std::stable_sort(o.areaNames.begin(), o.areaNames.end(), [](const AreaName &a, const AreaName &b) {
         if ((a.kind == kNameWater) != (b.kind == kNameWater)) return a.kind == kNameWater;
         return a.size > b.size;
@@ -2110,17 +2159,33 @@ static void placeLabels(nitroosm &o, const Doc &d) {
         Pt at;
         double room;
         Shaped sh;
-        if (!readable(size) || !areaPoint(a.rings, o.w, o.h, at, room) || !shape(a.name, size, sh, true)) continue;
-        const std::vector<size_t> ends = lineBreaks(sh, widthAt(a.rings, at, o.w));
+        if (!readable(size) || !areaPoint(a.rings, o.w, o.h, 1, at, room) || !shape(a.name, size, sh, true)) continue;
+        std::vector<size_t> ends;
+        std::vector<std::pair<float, float>> lines;   // (each line's length and baseline: the lines around the point)
+        float widest = 0;
+        auto lay = [&] {
+            ends = lineBreaks(sh, widthAt(a.rings, at, o.w));
+            lines.clear(), widest = 0;
+            for (size_t line = 0, from = 0; line <= ends.size(); line++) {
+                const size_t to = line < ends.size() ? ends[line] : sh.cps.size();
+                float length = 0;
+                for (size_t i = from; i < to; i++) length += sh.adv[i];
+                lines.push_back({length, (float)(at.y + (0.35f + 1.15f * ((float)line - ends.size() / 2.0f)) * size)});
+                widest = std::max(widest, length), from = to + 1;
+            }
+        };
+        lay();
+        // (the point again, for a box of the lines' shape - they were laid out for a circle's - and the lines for it)
+        const float high = (1 + 1.15f * ends.size()) * size;
+        if (widest > high && areaPoint(a.rings, o.w, o.h, high / widest, at, room)) lay();
+        const double mid = nameMiddle(a.rings, at, lines, size, o.w);
         Label l;
         l.size = size;
         l.text = a.kind == kNameWater ? 0xff4d80b3 : 0xff46673b;
         std::vector<float> adv;   // (of the glyphs kept: the spaces the lines end at are not)
-        for (size_t line = 0, from = 0; line <= ends.size(); line++) {   // (each line centred on the point, the lines around it)
+        for (size_t line = 0, from = 0; line <= ends.size(); line++) {   // (each line centred there)
             const size_t to = line < ends.size() ? ends[line] : sh.cps.size();
-            float length = 0;
-            for (size_t i = from; i < to; i++) length += sh.adv[i];
-            float x = (float)(at.x - length / 2), y = (float)(at.y + (0.35f + 1.15f * ((float)line - ends.size() / 2.0f)) * size);
+            float x = (float)(mid - lines[line].first / 2), y = lines[line].second;
             for (size_t i = from; i < to; i++) {
                 l.glyphs.push_back({sh.faces[i], sh.cps[i], x, y, 0, size});
                 adv.push_back(sh.adv[i]);
