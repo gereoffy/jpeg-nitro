@@ -20,6 +20,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -807,7 +808,9 @@ Frame frameOf(double minlat, double minlon, double maxlat, double maxlon, double
 
 // ---- the style: OpenStreetMap Carto's (CC0; its colours, its widths at zoom 17, its order) ----
 
-enum Layer { kLandcover, kWater, kBuilding, kRoad, kBoundary };
+constexpr uint32_t kLandColor = 0xfff2efe9;    // (OSM Carto's land colour: the paper, an island in the sea)
+constexpr uint32_t kWaterColor = 0xffaad3df;   // (the sea, the rivers, the lakes)
+enum Layer { kSea, kLandcover, kWater, kBuilding, kRoad, kBoundary };
 struct Style {
     Layer layer;
     uint32_t fill;     // an area's fill, a line's colour (0xAARRGGBB; 0: none)
@@ -960,9 +963,9 @@ int adminLevel(const Tags &t) {
 // along a railway that is no more (railway=razed) is a road, a platform tagged as a footway is a footway.
 const Style *classify(const Tags &t, bool closed, Layer *layer) {
     static const Style building = areaStyle(kBuilding, 0xffd9d0c9, 0xffb9a99c, 0.5f),   // (outline: the fill darkened 15 %)
-        pedestrianArea = areaStyle(kRoad, 0xffdddde8, 0xff999999, 0.8f), waterArea = areaStyle(kWater, 0xffaad3df),
-        river = lineStyle(kWater, 0xffaad3df, 10), canal = lineStyle(kWater, 0xffaad3df, 14), stream = lineStyle(kWater, 0xffaad3df, 3.5f),
-        ditch = lineStyle(kWater, 0xffaad3df, 3);
+        pedestrianArea = areaStyle(kRoad, 0xffdddde8, 0xff999999, 0.8f), waterArea = areaStyle(kWater, kWaterColor),
+        river = lineStyle(kWater, kWaterColor, 10), canal = lineStyle(kWater, kWaterColor, 14), stream = lineStyle(kWater, kWaterColor, 3.5f),
+        ditch = lineStyle(kWater, kWaterColor, 3);
     const Style *s = nullptr;
     const char *hw = t.get("highway");
     // (a layer below 0 with no tunnel tag is taken as under ground - an underpass, a garage, a car park - but not for
@@ -1021,6 +1024,8 @@ struct Feature {
     std::vector<std::vector<LatLon>> open;
     std::string name;   // (an area whose name is written in it: a square's, a park's, a water's)
     int nameKind = 0;   // (AreaName's kinds)
+    bool sea = false;   // (the sea: `open` are the coast's chains, the sea on the right of each: closeCoast)
+    bool seaAround = false;   // (if those give no ring, the whole page is sea: the file's coast is islands)
 };
 
 // The kinds of area whose name is written in it (OSM Carto's: their text colours): 0 none.
@@ -1171,6 +1176,106 @@ bool closeChains(const std::vector<std::vector<Pt>> &chains, double w, double h,
     }
     return !rings.empty();
 }
+// The sea's rings on a page (0..w, 0..h), from the coast's chains. OSM has no sea, only its coastline: ways with the
+// land on their left and the sea on their right. A chain is cut where it leaves the page; an end inside the page -
+// the coast goes on in a country the file does not have - is taken straight to the nearest edge. From where a piece
+// ends the edge is followed clockwise (the sea stays on the right) to the next piece's start met there, and that
+// piece followed, until the ring is back at its first piece. What lies on the sea's side of a cut end is sea then,
+// a neighbour's land too: the file does not say where that coast runs.
+void closeCoast(const std::vector<std::vector<Pt>> &chains, double w, double h, std::vector<std::vector<Pt>> &rings) {
+    struct Piece {
+        std::vector<Pt> pts;
+        double from = 0, to = 0;   // (its ends along the edge, clockwise from the top left corner)
+    };
+    std::vector<Piece> ps;
+    auto finite = [](const Pt &p) { return std::isfinite(p.x) && std::isfinite(p.y); };
+    // (Liang-Barsky: the part of a -> b on the page, t0..t1; false: none)
+    auto clip = [&](const Pt &a, const Pt &b, double &t0, double &t1) {
+        t0 = 0, t1 = 1;
+        const double dx = b.x - a.x, dy = b.y - a.y, pq[4][2] = {{-dx, a.x}, {dx, w - a.x}, {-dy, a.y}, {dy, h - a.y}};
+        for (auto &k : pq) {
+            if (k[0] == 0) {
+                if (k[1] < 0) return false;
+                continue;
+            }
+            const double t = k[1] / k[0];
+            if (k[0] < 0) t0 = std::max(t0, t);
+            else t1 = std::min(t1, t);
+        }
+        return t0 <= t1;
+    };
+    auto nearest = [&](const Pt &p) {   // (the edge nearest to a point: 0 top, 1 right, 2 bottom, 3 left)
+        const double d[4] = {fabs(p.y), fabs(w - p.x), fabs(h - p.y), fabs(p.x)};
+        return (int)(std::min_element(d, d + 4) - d);
+    };
+    auto toEdge = [&](const Pt &p) {
+        const int k = nearest(p);
+        return k == 0 ? Pt{p.x, 0} : k == 1 ? Pt{w, p.y} : k == 2 ? Pt{p.x, h} : Pt{0, p.y};
+    };
+    auto along = [&](const Pt &p) {
+        const int k = nearest(p);
+        const double x = std::max(0.0, std::min(w, p.x)), y = std::max(0.0, std::min(h, p.y));
+        return k == 0 ? x : k == 1 ? w + y : k == 2 ? w + h + (w - x) : 2 * w + h + (h - y);
+    };
+    for (const std::vector<Pt> &c : chains) {
+        Piece cur;
+        auto finish = [&](bool onPage) {   // (onPage: the chain ends there)
+            if (cur.pts.empty()) return;
+            if (onPage) cur.pts.push_back(toEdge(cur.pts.back()));
+            if (cur.pts.size() >= 2) ps.push_back(std::move(cur));
+            cur = Piece();
+        };
+        for (size_t i = 0; i + 1 < c.size(); i++) {
+            double t0, t1;
+            if (!finite(c[i]) || !finite(c[i + 1]) || !clip(c[i], c[i + 1], t0, t1)) {
+                finish(false);
+                continue;
+            }
+            const double dx = c[i + 1].x - c[i].x, dy = c[i + 1].y - c[i].y;
+            if (cur.pts.empty()) {
+                if (i == 0 && t0 <= 0) cur.pts.push_back(toEdge(c[0]));   // (the chain starts on the page)
+                cur.pts.push_back({c[i].x + t0 * dx, c[i].y + t0 * dy});
+            }
+            cur.pts.push_back({c[i].x + t1 * dx, c[i].y + t1 * dy});
+            if (t1 < 1) finish(false);
+        }
+        finish(true);
+    }
+    const double per = 2 * (w + h);
+    const Pt corner[4] = {{0, 0}, {w, 0}, {w, h}, {0, h}};
+    const double at[4] = {0, w, w + h, 2 * w + h};
+    auto cw = [&](double a, double b) { return b >= a ? b - a : b - a + per; };
+    std::set<std::pair<double, size_t>> starts;   // (the pieces in no ring yet, by where they start)
+    for (size_t i = 0; i < ps.size(); i++) {
+        ps[i].from = along(ps[i].pts.front()), ps[i].to = along(ps[i].pts.back());
+        starts.insert({ps[i].from, i});
+    }
+    while (!starts.empty()) {
+        const size_t first = starts.begin()->second;
+        starts.erase(starts.begin());
+        std::vector<Pt> r;
+        for (size_t cur = first;;) {
+            r.insert(r.end(), ps[cur].pts.begin(), ps[cur].pts.end());
+            const double here = ps[cur].to, home = cw(here, ps[first].from);
+            auto next = starts.lower_bound({here, 0});
+            if (next == starts.end()) next = starts.begin();
+            const bool closes = starts.empty() || home <= cw(here, next->first);
+            const double span = closes ? home : cw(here, next->first);
+            std::pair<double, int> passed[4];   // (the corners on the way)
+            int n = 0;
+            for (int k = 0; k < 4; k++) {
+                const double d = cw(here, at[k]);
+                if (d > 0 && d < span) passed[n++] = {d, k};
+            }
+            std::sort(passed, passed + n);
+            for (int k = 0; k < n; k++) r.push_back(corner[passed[k].second]);
+            if (closes) break;
+            cur = next->second;
+            starts.erase(next);
+        }
+        if (r.size() >= 3) rings.push_back(std::move(r));
+    }
+}
 // one open chain closed along the page (closeChains)
 bool closeAlongBounds(const std::vector<Pt> &chain, double w, double h, std::vector<Pt> &out) {
     std::vector<std::vector<Pt>> rings;
@@ -1305,7 +1410,7 @@ void cutLine(const std::vector<Pt> &pts, const Cut &c, std::vector<std::vector<P
 struct nitroosm {
     Frame frame;
     double w = 0, h = 0;
-    uint32_t paper = 0xfff2efe9;   // (OSM Carto's land colour)
+    uint32_t paper = kLandColor;
     std::vector<Item> items;       // (in drawing order)
     std::vector<Label> labels;     // (placed at load: drawn over the items when large enough to read)
     std::vector<AreaName> areaNames;   // (while loading: the named areas, for placeLabels)
@@ -1365,7 +1470,16 @@ static void addFeature(nitroosm &o, const Feature &f) {
         for (const LatLon &q : line) pts.push_back(project(q.lat, q.lon, o.frame));
         add(pts);
     }
-    if (!f.open.empty()) {   // (an area's chains open at both ends, off the page: closed along it, together)
+    if (f.sea) {   // (the coast's chains closed along the page, the sea on their right)
+        std::vector<std::vector<Pt>> chains, rings;
+        for (const auto &line : f.open) {
+            chains.emplace_back();
+            for (const LatLon &q : line) chains.back().push_back(project(q.lat, q.lon, o.frame));
+        }
+        closeCoast(chains, o.w, o.h, rings);
+        if (rings.empty() && f.seaAround) rings.push_back({{0, 0}, {o.w, 0}, {o.w, o.h}, {0, o.h}});
+        for (const auto &r : rings) add(r);
+    } else if (!f.open.empty()) {   // (an area's chains open at both ends, off the page: closed along it, together)
         std::vector<std::vector<Pt>> chains, rings;
         for (const auto &line : f.open) {
             chains.emplace_back();
@@ -1436,8 +1550,56 @@ static std::vector<LatLon> points(const Doc &d, const std::vector<int64_t> &nds)
     return out;
 }
 
+// The sea, from the natural=coastline ways (closeCoast). They are joined end to start only: a coastline's way round is
+// what says which side the sea is on, so none is turned. An open chain is a coast the page or the file cuts. A closed
+// one with the land in it (counter-clockwise) is an island, one the other way round a water within the land (an
+// atoll's lagoon, a sea with no outlet): each drawn in its colour over the sea, the larger first, so one inside another
+// shows. With no open chain the page is sea if the largest closed one is an island, and land if it is a water.
+static void seaFeatures(const Doc &d, std::vector<Feature> &out) {
+    static const Style seaStyle = areaStyle(kSea, kWaterColor), islandStyle = {kSea, kLandColor, 0, 0, 0, 1, 1, 1, true, {}},
+                       waterStyle = {kSea, kWaterColor, 0, 0, 0, 1, 1, 1, true, {}};   // (rank 1: over the sea)
+    std::vector<const Way *> coast;
+    for (const Way &w : d.ways)
+        if (w.nds.size() >= 2 && w.tags.is("natural", "coastline")) coast.push_back(&w);
+    if (coast.empty()) return;
+    std::unordered_map<int64_t, size_t> startsAt;   // (a way by its first node)
+    std::unordered_map<int64_t, char> endsAt;       // (the nodes ways end at)
+    for (size_t i = 0; i < coast.size(); i++) startsAt.emplace(coast[i]->nds.front(), i), endsAt[coast[i]->nds.back()] = 1;
+    std::vector<char> used(coast.size(), 0);
+    Feature sea{&seaStyle, 0, false, {}, {}, {}, 0};
+    sea.sea = true;
+    double largest = 0;
+    for (int pass = 0; pass < 2; pass++)   // (first the chains from their starts - a way no other ends at -, then the rings left)
+        for (size_t i = 0; i < coast.size(); i++) {
+            if (used[i] || (pass == 0 && endsAt.count(coast[i]->nds.front()))) continue;
+            std::vector<int64_t> c = coast[i]->nds;
+            used[i] = 1;
+            while (c.front() != c.back()) {
+                auto next = startsAt.find(c.back());
+                if (next == startsAt.end() || used[next->second]) break;
+                used[next->second] = 1;
+                c.insert(c.end(), coast[next->second]->nds.begin() + 1, coast[next->second]->nds.end());
+            }
+            const bool closed = c.size() >= 4 && c.front() == c.back();
+            std::vector<LatLon> pts = points(d, c);
+            if (!closed) {
+                if (pts.size() >= 2) sea.open.push_back(std::move(pts));
+                continue;
+            }
+            if (pts.size() < 4) continue;
+            double a = 0;   // (twice its area, east and north positive: counter-clockwise - the land in it - is positive)
+            for (size_t k = 0; k + 1 < pts.size(); k++)
+                a += (pts[k].lon - pts[0].lon) * (pts[k + 1].lat - pts[0].lat) - (pts[k + 1].lon - pts[0].lon) * (pts[k].lat - pts[0].lat);
+            if (fabs(a) > fabs(largest)) largest = a;
+            out.push_back(Feature{a > 0 ? &islandStyle : &waterStyle, 0, false, {std::move(pts)}, {}, {}, 0});
+        }
+    sea.seaAround = largest > 0;
+    if (!sea.open.empty() || sea.seaAround) out.push_back(std::move(sea));
+}
+
 // what is drawn of the document, as features
 static void features(const Doc &d, std::vector<Feature> &out) {
+    seaFeatures(d, out);
     // the administrative boundaries' ways, tagged or members of a boundary relation: each drawn once, at its most
     // important (lowest) level
     std::unordered_map<int64_t, int> boundary;
@@ -1936,6 +2098,7 @@ static nitroosm *load(const void *data, size_t len) {
     for (const Feature &f : fs) addFeature(*o, f);
     std::stable_sort(o->items.begin(), o->items.end(), [](const Item &a, const Item &b) {
         if (a.group != b.group) return a.group < b.group;
+        if (a.group == kSea) return a.rank != b.rank ? a.rank < b.rank : a.size > b.size;   // (the sea, then what is in it)
         if (a.group == kLandcover) return a.size > b.size;
         if (a.layer != b.layer) return a.layer < b.layer;
         if (a.pass != b.pass) return a.pass < b.pass;
