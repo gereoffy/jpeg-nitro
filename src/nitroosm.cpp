@@ -793,8 +793,9 @@ double mercY(double lat) {
 // Mercator middle: Mercator metres times k are metres on the ground there.
 struct Frame {
     double mx0 = 0, my0 = 0, k = 1;
+    double cut = 1e9;   // (a map across the antimeridian: the longitudes east of this are a turn less - antimeridianCut)
 };
-Pt project(double lat, double lon, const Frame &f) { return {(mercX(lon) - f.mx0) * f.k, (f.my0 - mercY(lat)) * f.k}; }
+Pt project(double lat, double lon, const Frame &f) { return {(mercX(lon > f.cut ? lon - 360 : lon) - f.mx0) * f.k, (f.my0 - mercY(lat)) * f.k}; }
 Frame frameOf(double minlat, double minlon, double maxlat, double maxlon, double *w, double *h) {
     Frame f;
     double y0 = mercY(minlat), y1 = mercY(maxlat), yc = (y0 + y1) / 2;
@@ -2139,6 +2140,28 @@ static void placeLabels(nitroosm &o, const Doc &d) {
     }
 }
 
+// A map across the antimeridian - Alaska with its Aleutian islands: -180 .. -122 and 172 .. 180 degrees - has its two
+// parts at the two ends of a page as wide as the Earth, 294 empty degrees between them. Where its longitudes are cut
+// in place of 180: the middle of the longest run of degrees with nothing drawn, if that is not the one around the
+// antimeridian itself (as on every other map) and is 30 degrees at least (a map all the way round - Antarctica - has
+// no better place for the cut than another). 1e9: not cut. What is east of the cut goes a turn west (Frame::cut):
+// the islands at 172 degrees are at -188.
+double antimeridianCut(const std::vector<Feature> &fs) {
+    bool drawn[360] = {};
+    for (const Feature &f : fs)
+        for (const auto *lines : {&f.lines, &f.open})
+            for (const auto &line : *lines)
+                for (const LatLon &p : line) drawn[(int)std::min(359.0, std::max(0.0, p.lon + 180))] = true;   // (a longitude may be anything)
+    int ends = 0, best = 0, at = 0;   // (the empty degrees at the two ends: the run around the antimeridian)
+    for (int i = 0; i < 360 && !drawn[i]; i++) ends++;
+    for (int i = 359; i >= 0 && !drawn[i]; i--) ends++;
+    for (int i = 0, run = 0; i < 360; i++) {
+        run = drawn[i] ? 0 : run + 1;
+        if (run > best) best = run, at = i + 1 - run;
+    }
+    return best >= 30 && best > ends ? -180 + at + best / 2.0 : 1e9;
+}
+
 static nitroosm *load(const void *data, size_t len) {
     Doc doc;
     if (!readOsm((const char *)data, len, doc)) return nullptr;
@@ -2146,13 +2169,18 @@ static nitroosm *load(const void *data, size_t len) {
     features(doc, fs);
     if (fs.empty()) return nullptr;
     double minlat = doc.minlat, minlon = doc.minlon, maxlat = doc.maxlat, maxlon = doc.maxlon;
+    // (across the antimeridian? Not a page that states less than half the way round: it is looked for on the others.
+    // Such a page's stated longitudes - all of them, -180 .. 180 - say nothing: they are what is drawn's.)
+    const double cut = !doc.hasBounds || maxlon - minlon >= 180 ? antimeridianCut(fs) : 1e9;
+    auto lonOf = [cut](double lon) { return lon > cut ? lon - 360 : lon; };
+    if (cut < 1e9) minlon = -1e9, maxlon = 1e9;
     if (!doc.hasBounds) {   // (the box of what is drawn)
         minlat = minlon = 1e9, maxlat = maxlon = -1e9;
         for (const Feature &f : fs)
             for (const auto &line : f.lines)   // (an open chain has no page to be closed along: not in it)
                 for (const LatLon &p : line) {
                     minlat = std::min(minlat, p.lat), maxlat = std::max(maxlat, p.lat);
-                    minlon = std::min(minlon, p.lon), maxlon = std::max(maxlon, p.lon);
+                    minlon = std::min(minlon, lonOf(p.lon)), maxlon = std::max(maxlon, lonOf(p.lon));
                 }
     } else {
         // (Stated, with sea on the page: cut to what is drawn in it, a twentieth of its longer side around it - what goes
@@ -2163,7 +2191,7 @@ static nitroosm *load(const void *data, size_t len) {
         // the stated box; a coast the file has somewhere else says nothing of this page.)
         double a0 = 1e9, b0 = 1e9, a1 = -1e9, b1 = -1e9;
         bool sea = false;
-        auto add = [&](const LatLon &p) { a0 = std::min(a0, p.lat), a1 = std::max(a1, p.lat), b0 = std::min(b0, p.lon), b1 = std::max(b1, p.lon); };
+        auto add = [&](const LatLon &p) { a0 = std::min(a0, p.lat), a1 = std::max(a1, p.lat), b0 = std::min(b0, lonOf(p.lon)), b1 = std::max(b1, lonOf(p.lon)); };
         for (const Feature &f : fs) {
             if (f.style->layer == kBoundary) continue;
             const bool coast = f.style->layer == kSea;
@@ -2171,7 +2199,7 @@ static nitroosm *load(const void *data, size_t len) {
                 for (const auto &line : *lines)
                     for (const LatLon &p : line) {
                         add(p);
-                        if (coast && !sea) sea = p.lat >= minlat && p.lat <= maxlat && p.lon >= minlon && p.lon <= maxlon;
+                        if (coast && !sea) sea = p.lat >= minlat && p.lat <= maxlat && lonOf(p.lon) >= minlon && lonOf(p.lon) <= maxlon;
                     }
         }
         for (const auto &n : doc.nodeTags) {
@@ -2181,11 +2209,13 @@ static nitroosm *load(const void *data, size_t len) {
         }
         const double k = std::max(0.01, std::cos((a0 + a1) / 2 * M_PI / 180)), around = 0.05 * std::max(a1 - a0, (b1 - b0) * k);   // (a degree of longitude is k of one of latitude)
         a0 = std::max(minlat, a0 - around), a1 = std::min(maxlat, a1 + around), b0 = std::max(minlon, b0 - around / k), b1 = std::min(maxlon, b1 + around / k);
-        if (sea && a0 < a1 && b0 < b1) minlat = a0, maxlat = a1, minlon = b0, maxlon = b1;
+        if ((sea || cut < 1e9) && a0 < a1 && b0 < b1) minlat = a0, maxlat = a1, minlon = b0, maxlon = b1;
     }
+    if (!(minlon > -1e8 && maxlon < 1e8)) return nullptr;   // (cut, and nothing drawn but boundaries: no page)
     std::unique_ptr<nitroosm> o(new nitroosm);
     o->maxGlyphs = glyphBudget(doc.xmlBytes);   // (a gzip'd file: the unpacked size)
     o->frame = frameOf(minlat, minlon, maxlat, maxlon, &o->w, &o->h);
+    o->frame.cut = cut;
     if (!(o->w > 0 && o->h > 0 && std::isfinite(o->w) && std::isfinite(o->h))) return nullptr;
     size_t items = 0;   // (their room made at once: two of what has an edge under its line - a road, a path, a boundary)
     for (const Feature &f : fs) items += !f.style->area && f.style->edge >> 24 ? 2 : 1;
