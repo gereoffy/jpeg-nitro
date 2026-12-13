@@ -34,9 +34,18 @@ namespace {
 
 // ---- the document ----
 
+// A place as OpenStreetMap keeps it: whole 1e-7 degrees. Degrees only where it is projected or a box is measured.
 struct LatLon {
-    double lat, lon;
+    int32_t lat, lon;
+    double latDeg() const { return lat / 1e7; }
+    double lonDeg() const { return lon / 1e7; }
 };
+// (false: not on the globe, or not a number; decimals past the seventh are rounded away)
+static inline bool toLatLon(double lat, double lon, LatLon &p) {
+    if (!(fabs(lat) <= 90 && fabs(lon) <= 180)) return false;
+    p = {(int32_t)std::llround(lat * 1e7), (int32_t)std::llround(lon * 1e7)};
+    return true;
+}
 struct Pt {
     double x, y;
 };
@@ -363,7 +372,10 @@ struct Attrs {
     }
     // JOSM marks what was deleted in it, history and Overpass answers what is gone: neither is drawn
     bool gone() const { return is(nAction, "delete") || is(nVisible, "false"); }
-    bool latLon(LatLon &p) const { return number(nLat, p.lat) && number(nLon, p.lon) && fabs(p.lat) <= 90 && fabs(p.lon) <= 180; }
+    bool latLon(LatLon &p) const {
+        double lat, lon;
+        return number(nLat, lat) && number(nLon, lon) && toLatLon(lat, lon, p);
+    }
 };
 
 // what the callbacks keep while the file goes by: the root's child being read (a node, way or relation) and, in a
@@ -436,7 +448,7 @@ struct Reader {
     void memberPoint(const xmlChar *n, const Attrs &a) {
         LatLon p;
         if (!member || n != names[nNd] || !a.latLon(p)) return;
-        auto key = std::make_pair(std::llround(p.lat * 1e7), std::llround(p.lon * 1e7));
+        auto key = std::make_pair((long long)p.lat, (long long)p.lon);
         auto it = coordIds.find(key);
         int64_t nid = it != coordIds.end() ? it->second : (coordIds[key] = nextId++);
         doc.nodes[nid] = p;
@@ -604,14 +616,15 @@ struct PbfBlock {
     std::vector<uint8_t> key;   // (of each string: 1 a key the drawing asks for (keptKey), 2 "place"; 0 not kept)
     int64_t granularity = 100, latOffset = 0, lonOffset = 0;
     std::vector<uint64_t> a, b, c, d, e;   // (the packed arrays of an element, kept between elements)
-    // degrees: the one division gives the double strtod gives for the XML's 7 decimals (a PBF draws as its XML)
+    // whole 1e-7 degrees, as the XML's 7 decimals give (a PBF draws as its XML); a finer granularity is rounded to that
     bool latLon(int64_t lat, int64_t lon, LatLon &p) const {
         int64_t y, x;
         if (__builtin_mul_overflow(granularity, lat, &y) || __builtin_add_overflow(y, latOffset, &y) ||
             __builtin_mul_overflow(granularity, lon, &x) || __builtin_add_overflow(x, lonOffset, &x))
             return false;
-        p = {(double)y / 1e9, (double)x / 1e9};
-        return fabs(p.lat) <= 90 && fabs(p.lon) <= 180;
+        if (y < -90000000000LL || y > 90000000000LL || x < -180000000000LL || x > 180000000000LL) return false;
+        p = {(int32_t)((y + (y < 0 ? -50 : 50)) / 100), (int32_t)((x + (x < 0 ? -50 : 50)) / 100)};
+        return true;
     }
     std::string string(uint64_t i) const { return i < strings.size() ? std::string(strings[i].first, strings[i].second) : std::string(); }
     uint8_t keyOf(uint64_t i) const { return i < key.size() ? key[i] : 0; }
@@ -1106,6 +1119,7 @@ struct Frame {
     double cut = 1e9;   // (a map across the antimeridian: the longitudes east of this are a turn less - antimeridianCut)
 };
 Pt project(double lat, double lon, const Frame &f) { return {(mercX(lon > f.cut ? lon - 360 : lon) - f.mx0) * f.k, (f.my0 - mercY(lat)) * f.k}; }
+Pt project(const LatLon &p, const Frame &f) { return project(p.latDeg(), p.lonDeg(), f); }
 Frame frameOf(double minlat, double minlon, double maxlat, double maxlon, double *w, double *h) {
     Frame f;
     double y0 = mercY(minlat), y1 = mercY(maxlat), yc = (y0 + y1) / 2;
@@ -1876,14 +1890,14 @@ static void addFeature(nitroosm &o, const Feature &f) {
     plutovg_path_reserve(path.get(), (int)std::min<size_t>(elements, INT_MAX / 2));
     for (const auto &line : f.lines) {
         pts.clear();
-        for (const LatLon &q : line) pts.push_back(project(q.lat, q.lon, o.frame));
+        for (const LatLon &q : line) pts.push_back(project(q, o.frame));
         add(pts);
     }
     if (f.sea) {   // (the coast's chains closed along the page, the sea on their right)
         std::vector<std::vector<Pt>> chains, rings;
         for (const auto &line : f.open) {
             chains.emplace_back();
-            for (const LatLon &q : line) chains.back().push_back(project(q.lat, q.lon, o.frame));
+            for (const LatLon &q : line) chains.back().push_back(project(q, o.frame));
         }
         closeCoast(chains, o.w, o.h, rings);
         if (rings.empty() && f.seaAround) rings.push_back({{0, 0}, {o.w, 0}, {o.w, o.h}, {0, o.h}});
@@ -1892,7 +1906,7 @@ static void addFeature(nitroosm &o, const Feature &f) {
         std::vector<std::vector<Pt>> chains, rings;
         for (const auto &line : f.open) {
             chains.emplace_back();
-            for (const LatLon &q : line) chains.back().push_back(project(q.lat, q.lon, o.frame));
+            for (const LatLon &q : line) chains.back().push_back(project(q, o.frame));
         }
         if (closeChains(chains, o.w, o.h, rings))
             for (const auto &r : rings) add(r);
@@ -1998,7 +2012,7 @@ static void seaFeatures(const Doc &d, std::vector<Feature> &out) {
             if (pts.size() < 4) continue;
             double a = 0;   // (twice its area, east and north positive: counter-clockwise - the land in it - is positive)
             for (size_t k = 0; k + 1 < pts.size(); k++)
-                a += (pts[k].lon - pts[0].lon) * (pts[k + 1].lat - pts[0].lat) - (pts[k + 1].lon - pts[0].lon) * (pts[k].lat - pts[0].lat);
+                a += (pts[k].lonDeg() - pts[0].lonDeg()) * (pts[k + 1].latDeg() - pts[0].latDeg()) - (pts[k + 1].lonDeg() - pts[0].lonDeg()) * (pts[k].latDeg() - pts[0].latDeg());
             if (fabs(a) > fabs(largest)) largest = a;
             out.push_back(Feature{a > 0 ? &islandStyle : &waterStyle, 0, false, {std::move(pts)}, {}, {}, 0});
         }
@@ -2415,14 +2429,14 @@ static void gatherNames(nitroosm &o, const Doc &d, NameSources &ns) {
     for (const auto &n : d.nodeTags) {
         float size;
         const LatLon *q = d.nodes.find(n.first);
-        if (q && placeKind(n.second, &size)) addPlace(project(q->lat, q->lon, o.frame), n.second, size);
+        if (q && placeKind(n.second, &size)) addPlace(project(*q, o.frame), n.second, size);
     }
     auto boxMiddle = [&](const std::vector<int64_t> &nds, Pt &c) {
         double x0 = 1e30, y0 = 1e30, x1 = -1e30, y1 = -1e30;
         for (int64_t n : nds) {
             const LatLon *q = d.nodes.find(n);
             if (!q) continue;
-            Pt p = project(q->lat, q->lon, o.frame);
+            Pt p = project(*q, o.frame);
             x0 = std::min(x0, p.x), y0 = std::min(y0, p.y), x1 = std::max(x1, p.x), y1 = std::max(y1, p.y);
         }
         c = {(x0 + x1) / 2, (y0 + y1) / 2};
@@ -2444,7 +2458,7 @@ static void gatherNames(nitroosm &o, const Doc &d, NameSources &ns) {
             for (const Member &m : r.members)
                 if (!mark && m.type == 'n' && m.role == role && d.nodes.count(m.ref)) mark = d.nodes.find(m.ref);
         if (mark) {
-            addPlace(project(mark->lat, mark->lon, o.frame), r.tags, size);
+            addPlace(project(*mark, o.frame), r.tags, size);
             continue;
         }
         std::vector<int64_t> nds;
@@ -2490,7 +2504,7 @@ static void gatherNames(nitroosm &o, const Doc &d, NameSources &ns) {
             for (auto &c : *set) {
                 std::vector<Pt> pts;
                 for (int64_t n : c) {
-                    if (const LatLon *q = d.nodes.find(n)) pts.push_back(project(q->lat, q->lon, o.frame));
+                    if (const LatLon *q = d.nodes.find(n)) pts.push_back(project(*q, o.frame));
                 }
                 if (pts.size() >= 2) chains.push_back({&st.first.first, s->rank, size, Polyline(std::move(pts))});
             }
@@ -2670,7 +2684,7 @@ double antimeridianCut(const std::vector<Feature> &fs) {
     for (const Feature &f : fs)
         for (const auto *lines : {&f.lines, &f.open})
             for (const auto &line : *lines)
-                for (const LatLon &p : line) drawn[(int)std::min(359.0, std::max(0.0, p.lon + 180))] = true;   // (a longitude may be anything)
+                for (const LatLon &p : line) drawn[(int)std::min(359.0, std::max(0.0, p.lonDeg() + 180))] = true;   // (a longitude may be anything)
     int ends = 0, best = 0, at = 0;   // (the empty degrees at the two ends: the run around the antimeridian)
     for (int i = 0; i < 360 && !drawn[i]; i++) ends++;
     for (int i = 359; i >= 0 && !drawn[i]; i--) ends++;
@@ -2699,8 +2713,8 @@ static nitroosm *load(const void *data, size_t len) {
         for (const Feature &f : fs)
             for (const auto &line : f.lines)   // (an open chain has no page to be closed along: not in it)
                 for (const LatLon &p : line) {
-                    minlat = std::min(minlat, p.lat), maxlat = std::max(maxlat, p.lat);
-                    minlon = std::min(minlon, lonOf(p.lon)), maxlon = std::max(maxlon, lonOf(p.lon));
+                    minlat = std::min(minlat, p.latDeg()), maxlat = std::max(maxlat, p.latDeg());
+                    minlon = std::min(minlon, lonOf(p.lonDeg())), maxlon = std::max(maxlon, lonOf(p.lonDeg()));
                 }
     } else {
         // (Stated, with sea on the page: cut to what is drawn in it, a twentieth of its longer side around it - what goes
@@ -2711,7 +2725,7 @@ static nitroosm *load(const void *data, size_t len) {
         // the stated box; a coast the file has somewhere else says nothing of this page.)
         double a0 = 1e9, b0 = 1e9, a1 = -1e9, b1 = -1e9;
         bool sea = false;
-        auto add = [&](const LatLon &p) { a0 = std::min(a0, p.lat), a1 = std::max(a1, p.lat), b0 = std::min(b0, lonOf(p.lon)), b1 = std::max(b1, lonOf(p.lon)); };
+        auto add = [&](const LatLon &p) { a0 = std::min(a0, p.latDeg()), a1 = std::max(a1, p.latDeg()), b0 = std::min(b0, lonOf(p.lonDeg())), b1 = std::max(b1, lonOf(p.lonDeg())); };
         for (const Feature &f : fs) {
             if (f.style->layer == kBoundary) continue;
             const bool coast = f.style->layer == kSea;
@@ -2719,7 +2733,7 @@ static nitroosm *load(const void *data, size_t len) {
                 for (const auto &line : *lines)
                     for (const LatLon &p : line) {
                         add(p);
-                        if (coast && !sea) sea = p.lat >= minlat && p.lat <= maxlat && lonOf(p.lon) >= minlon && lonOf(p.lon) <= maxlon;
+                        if (coast && !sea) sea = p.latDeg() >= minlat && p.latDeg() <= maxlat && lonOf(p.lonDeg()) >= minlon && lonOf(p.lonDeg()) <= maxlon;
                     }
         }
         for (const auto &n : doc.nodeTags) {
