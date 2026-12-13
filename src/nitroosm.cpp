@@ -68,10 +68,18 @@ bool keptKey(const char *s, size_t n) {
     return false;
 }
 
+struct Style;
 struct Way {
-    int64_t id;
+    int64_t id = 0;
     std::vector<int64_t> nds;
     Tags tags;
+    // (a PBF's way read on a thread, every node read before it: what it is drawn as and its points, looked up there -
+    // features() takes them; early false: features() looks them up)
+    mutable std::vector<std::vector<LatLon>> lines;
+    const Style *style = nullptr;
+    bool early = false;
+    Way() = default;
+    Way(int64_t id, std::vector<int64_t> nds, Tags tags) : id(id), nds(std::move(nds)), tags(std::move(tags)) {}
 };
 struct Member {
     char type;   // 'n', 'w', 'r'
@@ -185,7 +193,7 @@ class NodeRuns {
         }
         return b;
     }
-    const LatLon *inRuns(int64_t id) const {
+    const LatLon *inRuns(int64_t id, size_t &lastRun, size_t &lastAt) const {
         if (runs.empty()) return nullptr;
         const Run &l = runs[lastRun];
         const size_t n = l.ids.size();
@@ -199,6 +207,7 @@ class NodeRuns {
         lastRun = at, lastAt = (size_t)(b - r.ids.data());
         return &r.pos[lastAt];
     }
+    const LatLon *inRuns(int64_t id) const { return inRuns(id, lastRun, lastAt); }
     void toHash() {   // (the runs into the hash table, in their order: of an id twice the later place stays)
         hash.reserve(std::max(expected, used));
         for (Run &r : runs) {
@@ -215,6 +224,11 @@ public:
     void newRun(size_t n) { fresh = true, room = std::max<size_t>(1, std::min(n, kRun)); }
     // (not for two threads at once: it remembers where the last one was found)
     const LatLon *find(int64_t id) const { return hashed ? hash.find(id) : inRuns(id); }
+    // (for threads looking at once, none writing: each with its own place of its last find)
+    struct Last {
+        size_t run = 0, at = 0;
+    };
+    const LatLon *find(int64_t id, Last &last) const { return hashed ? hash.find(id) : inRuns(id, last.run, last.at); }
     bool count(int64_t id) const { return find(id) != nullptr; }
     LatLon &operator[](int64_t id) {   // (a value-initialised one if absent)
         if (!hashed) {
@@ -269,6 +283,8 @@ struct Doc {
     std::vector<Way> ways;
     IdTable<size_t> wayIndex;
     std::vector<Relation> rels;
+    bool piece = false;   // (a block's ways in a thread's hands: no index of them, readPbf makes the one index)
+    bool stale = false;   // (a node came after ways' points were looked up early: features() looks them all up)
     bool hasBounds = false;
     double minlat = 0, minlon = 0, maxlat = 0, maxlon = 0;   // (the union of the <bounds>)
     size_t xmlBytes = 0;                                     // (the XML read: a gzip'd file's unpacked size)
@@ -699,10 +715,10 @@ void pbfWay(Pb m, PbfBlock &k, Doc &doc) {
         LatLon p;
         if (k.latLon(lat, lon, p) && !doc.nodes.count(ref)) doc.nodes[ref] = p;
     }
-    if (doc.wayIndex.count(id)) return;   // (the first of two with one id)
+    if (!doc.piece && doc.wayIndex.count(id)) return;   // (the first of two with one id)
     Way way{id, std::move(nds), {}};
     k.tags(k.a, k.b, way.tags);
-    doc.wayIndex[id] = doc.ways.size();
+    if (!doc.piece) doc.wayIndex[id] = doc.ways.size();
     doc.ways.push_back(std::move(way));
 }
 void pbfRelation(Pb m, PbfBlock &k, Doc &doc) {
@@ -844,24 +860,63 @@ bool pbfOnlyNodes(Pb m) {
     }
     return m.ok && any;
 }
+// a PrimitiveBlock of ways and relations alone, sound as far as its groups go?
+bool pbfOnlyWays(Pb m) {
+    int f, w;
+    bool any = false;
+    while (m.next(f, w)) {
+        if (f == 2 && w == 2) {
+            Pb g = m.bytes();
+            int a, b;
+            while (g.next(a, b)) {
+                if (a == 1 || a == 2) return false;
+                any = any || ((a == 3 || a == 4) && b == 2);
+                g.skip(b);
+            }
+            if (!g.ok) return false;
+        } else m.skip(w);
+    }
+    return m.ok && any;
+}
 std::atomic<int> gThreads{0};   // (nitroosm_set_threads)
 // A block of the file in a thread's hands (readPbf).
 struct PbfPiece {
     std::vector<uint8_t> buf;   // (its data unpacked, where it was packed)
     Pb block{nullptr, nullptr};
     std::unique_ptr<Doc> nodes;   // (of a block of nodes alone: what the thread read of it; read: all of it)
-    bool ok = false, read = false, threw = false;
+    std::unique_ptr<Doc> ways;    // (of a block of ways and relations alone, read after the nodes: those, the ways'
+                                  // points looked up; waysRead: all of it. None: readPbf reads the block itself)
+    bool ok = false, read = false, threw = false, onlyWays = false, waysRead = false;
 };
+void earlyPoints(const Doc &all, Doc &piece);   // (below, where what a way is drawn as is known)
 // A block unpacked and, if it holds nodes alone, read - into a document of its own, which readPbf takes in the file's
 // order. Any thread's: it touches the piece alone, and throws nothing (a thread has nobody to catch it).
 void pbfPiece(Pb blob, PbfPiece &q) {
     try {
         if (!pbfBlob(blob, q.buf, q.block)) return;
         q.ok = true;
-        if (!pbfOnlyNodes(q.block)) return;
+        if (!pbfOnlyNodes(q.block)) {
+            q.onlyWays = pbfOnlyWays(q.block);
+            return;
+        }
         PbfBlock k;
         q.nodes.reset(new Doc);
         q.read = pbfData(q.block, k, *q.nodes);
+    } catch (...) {
+        q.threw = true;
+    }
+}
+// A block of ways and relations read into a document of its own, and each drawn way's points looked up among all
+// the nodes read so far (nobody writes those meanwhile). Any thread's. A way that carries its nodes' places
+// (LocationsOnWays) writes nodes: such a block is left to readPbf.
+void pbfWays(PbfPiece &q, const Doc &all) {
+    try {
+        PbfBlock k;
+        q.ways.reset(new Doc);
+        q.ways->piece = true;
+        q.waysRead = pbfData(q.block, k, *q.ways);
+        if (q.ways->nodes.size()) q.ways.reset();
+        else earlyPoints(all, *q.ways);
     } catch (...) {
         q.threw = true;
     }
@@ -873,8 +928,10 @@ void pbfPiece(Pb blob, PbfPiece &q) {
 // The data blocks stand each by itself (its own strings, its own running ids), so a window of them at a time goes to
 // threads (started for the window, as nitrocdr's for a document's pictures): each block is unpacked there, and the
 // blocks of nodes alone - three of four in an extract - are read there too. The window is then taken in the file's
-// order: the nodes' runs as they are, the ways and relations read here, one after another, as their order in the
-// document is the file's.
+// order: the nodes' runs as they are; the blocks of ways and relations after them go to the threads again, which
+// read them and look up each drawn way's points at once (every node of a sorted file is read by then; of a file
+// with a node after a way, features() looks the points up at the end, as it does for an XML's), and are added one
+// after another, as their order in the document is the file's.
 bool readPbf(const char *data, size_t len, Doc &doc) {
     const uint8_t *p = (const uint8_t *)data, *end = p + len;
     std::vector<Pb> blobs;   // (the data blocks' blobs, in the file's order)
@@ -907,14 +964,29 @@ bool readPbf(const char *data, size_t len, Doc &doc) {
             unpacked += (size_t)(block.end - block.p);
         } else if (type == "OSMData") blobs.push_back(blob);   // (another kind: skipped, as the format says)
     }
-    // (the threads: as many as -j allows, else the CPU's, eight at most - four already gain nearly all there is, the
-    // ways being read on one. A window: eight blocks a thread, and no more than one block's limit of unpacked data in
-    // all - a file of blocks that unpack to the limit takes the memory it took read one by one)
+    // (the threads: as many as -j allows, else the CPU's, eight at most. A window: eight blocks a thread, and no more
+    // than one block's limit of unpacked data in all - a file of blocks that unpack to the limit takes the memory it
+    // took read one by one)
     size_t threads = (size_t)gThreads.load();
     if (!threads) threads = std::min(8u, std::max(1u, std::thread::hardware_concurrency()));
     const size_t most = 8 * threads;
     PbfBlock k;
-    bool good = true;
+    bool good = true, early = false;   // (early: some ways' points were looked up already)
+    // body(0 .. count - 1) on the threads, this one among them
+    auto spread = [threads](size_t count, auto &&body) {
+        std::atomic<size_t> next{0};
+        auto work = [&] {   // (each thread takes the next one)
+            for (size_t i; (i = next++) < count;) body(i);
+        };
+        std::vector<std::thread> pool;
+        pool.reserve(std::min(threads, count));
+        try {
+            for (size_t t = 1; t < std::min(threads, count); t++) pool.emplace_back(work);
+        } catch (...) {   // (no more threads to be had: the ones started and this one do it)
+        }
+        work();
+        for (std::thread &t : pool) t.join();
+    };
     for (size_t at = 0; at < blobs.size() && good;) {
         size_t n = 0, bytes = 0;
         for (; n < most && at + n < blobs.size(); n++) {
@@ -923,28 +995,51 @@ bool readPbf(const char *data, size_t len, Doc &doc) {
             bytes += b;
         }
         std::vector<PbfPiece> pieces(n);
-        std::atomic<size_t> next{0};
-        auto work = [&] {   // (each thread takes the next block of the window)
-            for (size_t i; (i = next++) < n;) pbfPiece(blobs[at + i], pieces[i]);
-        };
-        std::vector<std::thread> pool;
-        pool.reserve(std::min(threads, n));
-        try {
-            for (size_t t = 1; t < std::min(threads, n); t++) pool.emplace_back(work);
-        } catch (...) {   // (no more threads to be had: the ones started and this one do it)
-        }
-        work();
-        for (std::thread &t : pool) t.join();
-        for (size_t i = 0; i < n && good; i++) {
+        spread(n, [&](size_t i) { pbfPiece(blobs[at + i], pieces[i]); });
+        for (size_t i = 0; i < n && good;) {
             PbfPiece &q = pieces[i];
             if (q.threw) throw std::bad_alloc();   // (no memory for it, as when read in turn: nitroosm_load's to catch)
             good = q.ok;
-            if (good && q.nodes) {
+            if (!good) break;
+            if (q.nodes) {
+                if (early) doc.stale = true;   // (a node after ways whose points were looked up)
                 doc.nodes.take(std::move(q.nodes->nodes));
                 for (auto &t : q.nodes->nodeTags) doc.nodeTags[t.first] = std::move(t.second);
                 good = q.read;   // (of a damaged one, the nodes before the damage)
-            } else if (good) good = pbfData(q.block, k, doc);
-            if (good) unpacked += (size_t)(q.block.end - q.block.p);
+                if (good) unpacked += (size_t)(q.block.end - q.block.p);
+                i++;
+            } else if (q.onlyWays && !doc.stale) {
+                // the blocks of ways from here on, as far as they go in the window: read on the threads, the nodes
+                // before them all taken by now
+                size_t to = i;
+                while (to < n && pieces[to].ok && !pieces[to].threw && pieces[to].onlyWays) to++;
+                spread(to - i, [&](size_t j) { pbfWays(pieces[i + j], doc); });
+                early = true;
+                for (; i < to && good; i++) {
+                    PbfPiece &p = pieces[i];
+                    if (p.threw) throw std::bad_alloc();
+                    if (!p.ways) {   // (its ways carry nodes: read here, in its turn - and what was looked up may lack them)
+                        const size_t before = doc.nodes.size();
+                        good = pbfData(p.block, k, doc);
+                        if (doc.nodes.size() != before) doc.stale = true;
+                    } else {
+                        for (Way &w : p.ways->ways) {
+                            if (doc.wayIndex.count(w.id)) continue;   // (the first of two with one id)
+                            doc.wayIndex[w.id] = doc.ways.size();
+                            doc.ways.push_back(std::move(w));
+                        }
+                        for (Relation &r : p.ways->rels) doc.rels.push_back(std::move(r));
+                        good = p.waysRead;   // (of a damaged one, the ways before the damage)
+                    }
+                    if (good) unpacked += (size_t)(p.block.end - p.block.p);
+                }
+            } else {   // (nodes and ways in one block, or after a node that came late: read here, in its turn)
+                const size_t before = doc.nodes.size();
+                good = pbfData(q.block, k, doc);
+                if (early && (!q.onlyWays || doc.nodes.size() != before)) doc.stale = true;
+                if (good) unpacked += (size_t)(q.block.end - q.block.p);
+                i++;
+            }
         }
         at += n;
     }
@@ -1582,18 +1677,29 @@ bool closeAlongBounds(const std::vector<Pt> &chain, double w, double h, std::vec
 }
 
 // the points of a way's nodes, in runs of present nodes (a node missing from the file breaks a line there)
-std::vector<std::vector<LatLon>> runs(const Doc &d, const std::vector<int64_t> &nds) {
+std::vector<std::vector<LatLon>> runs(const Doc &d, const std::vector<int64_t> &nds, NodeRuns::Last *last = nullptr) {
     std::vector<std::vector<LatLon>> out(1);
     const size_t count = nds.size();
     out.back().reserve(count);
     for (size_t i = 0; i < count && i < kAhead; i++) d.nodes.prefetch(nds[i]);
     for (size_t i = 0; i < count; i++) {
         if (i + kAhead < count) d.nodes.prefetch(nds[i + kAhead]);
-        if (const LatLon *q = d.nodes.find(nds[i])) out.back().push_back(*q);
+        if (const LatLon *q = last ? d.nodes.find(nds[i], *last) : d.nodes.find(nds[i])) out.back().push_back(*q);
         else if (!out.back().empty()) out.emplace_back();
     }
     if (out.back().empty()) out.pop_back();
     return out;
+}
+// A block's ways, read on a thread: what each is drawn as and, of those features() draws as they are, the points -
+// what features() would find at the end, no node coming after (readPbf sees to that: Doc::stale).
+void earlyPoints(const Doc &all, Doc &piece) {
+    NodeRuns::Last last;
+    for (Way &w : piece.ways) {
+        const bool closed = w.nds.size() >= 4 && w.nds.front() == w.nds.back();
+        w.style = classify(w.tags, closed, nullptr);
+        w.early = true;
+        if (w.style && w.style->layer != kBoundary) w.lines = runs(all, w.nds, &last);
+    }
 }
 
 // ---- the names ----
@@ -1919,10 +2025,11 @@ static void features(const Doc &d, std::vector<Feature> &out) {
         if (adminLevel(w.tags)) addBoundary(w.id, adminLevel(w.tags));
     for (const Way &w : d.ways) {
         bool closed = w.nds.size() >= 4 && w.nds.front() == w.nds.back();
-        const Style *s = classify(w.tags, closed, nullptr);
+        const bool early = w.early && !d.stale;   // (looked up when it was read)
+        const Style *s = early ? w.style : classify(w.tags, closed, nullptr);
         if (s && s->layer == kBoundary) continue;   // (below, once)
         if (!s) continue;
-        Feature f{s, layerOf(w.tags), yes(w.tags.get("bridge")), runs(d, w.nds), {}, {}, 0};
+        Feature f{s, layerOf(w.tags), yes(w.tags.get("bridge")), early ? std::move(w.lines) : runs(d, w.nds), {}, {}, 0};
         if (s->area && (f.nameKind = areaNameKind(w.tags))) f.name = labelName(w.tags);
         if (s->area && f.lines.size() > 1) {   // (an area with nodes missing: its points that are there, one ring)
             std::vector<LatLon> all;
