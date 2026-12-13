@@ -2159,16 +2159,20 @@ static nitroosm *load(const void *data, size_t len) {
         // is water alone. A country's extract states the box of its waters: Monaco's is 15 x 30 km of sea with the town,
         // 3 km of it, in a corner. A boundary's line is not in the box, it runs around those waters; a place's name is.
         // An export of a box has its roads across every edge, nothing is cut off it; and a page with no sea stays as
-        // stated - a lone road across an empty box would leave a strip of it.)
+        // stated - a lone road across an empty box would leave a strip of it. Sea on the page: a point of a coast in
+        // the stated box; a coast the file has somewhere else says nothing of this page.)
         double a0 = 1e9, b0 = 1e9, a1 = -1e9, b1 = -1e9;
         bool sea = false;
         auto add = [&](const LatLon &p) { a0 = std::min(a0, p.lat), a1 = std::max(a1, p.lat), b0 = std::min(b0, p.lon), b1 = std::max(b1, p.lon); };
         for (const Feature &f : fs) {
             if (f.style->layer == kBoundary) continue;
-            sea |= f.style->layer == kSea;
+            const bool coast = f.style->layer == kSea;
             for (const auto *lines : {&f.lines, &f.open})
                 for (const auto &line : *lines)
-                    for (const LatLon &p : line) add(p);
+                    for (const LatLon &p : line) {
+                        add(p);
+                        if (coast && !sea) sea = p.lat >= minlat && p.lat <= maxlat && p.lon >= minlon && p.lon <= maxlon;
+                    }
         }
         for (const auto &n : doc.nodeTags) {
             float size;
