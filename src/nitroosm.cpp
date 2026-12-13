@@ -1148,13 +1148,15 @@ bool closeChains(const std::vector<std::vector<Pt>> &chains, double w, double h,
         qs.push_back(std::move(q));
     }
     if (qs.empty()) return false;
-    // (a point of the edge as the distance along it clockwise from the top left corner; the corners)
+    // (a point of the edge as the distance along it clockwise from the top left corner; the corners. The edge it is
+    // nearest to: a cut point is a rounding off its edge - one 3e-14 m inside the right edge was taken for the left
+    // edge's, and a river across the page was not filled in a build with fused multiply-adds, the viewers')
     const double per = 2 * (w + h);
     auto along = [&](Pt p) {
-        if (p.y <= 0) return std::max(0.0, std::min(w, p.x));
-        if (p.x >= w) return w + std::max(0.0, std::min(h, p.y));
-        if (p.y >= h) return w + h + (w - std::max(0.0, std::min(w, p.x)));
-        return 2 * w + h + (h - std::max(0.0, std::min(h, p.y)));
+        const double d[4] = {fabs(p.y), fabs(w - p.x), fabs(h - p.y), fabs(p.x)};
+        const int k = (int)(std::min_element(d, d + 4) - d);
+        const double x = std::max(0.0, std::min(w, p.x)), y = std::max(0.0, std::min(h, p.y));
+        return k == 0 ? x : k == 1 ? w + y : k == 2 ? w + h + (w - x) : 2 * w + h + (h - y);
     };
     const Pt corner[4] = {{0, 0}, {w, 0}, {w, h}, {0, h}};
     const double at[4] = {0, w, w + h, 2 * w + h};
