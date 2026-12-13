@@ -1222,6 +1222,10 @@ bool closeChains(const std::vector<std::vector<Pt>> &chains, double w, double h,
 // ends the edge is followed clockwise (the sea stays on the right) to the next piece's start met there, and that
 // piece followed, until the ring is back at its first piece. What lies on the sea's side of a cut end is sea then,
 // a neighbour's land too: the file does not say where that coast runs.
+// An end with another chain's start nearer to it than the edge is to either goes on there, the two are one chain: a
+// region's extract leaves the ragged end of its coast in pieces (Russia's far east: three, 54 km of the page between
+// them at most and 500 km to its edge). Each taken to the edge, their lines crossed, the rings lay over each other and
+// land and sea changed places on the whole page.
 void closeCoast(const std::vector<std::vector<Pt>> &chains, double w, double h, std::vector<std::vector<Pt>> &rings) {
     struct Piece {
         std::vector<Pt> pts;
@@ -1257,7 +1261,43 @@ void closeCoast(const std::vector<std::vector<Pt>> &chains, double w, double h, 
         const double x = std::max(0.0, std::min(w, p.x)), y = std::max(0.0, std::min(h, p.y));
         return k == 0 ? x : k == 1 ? w + y : k == 2 ? w + h + (w - x) : 2 * w + h + (h - y);
     };
-    for (const std::vector<Pt> &c : chains) {
+    const size_t none = (size_t)-1;
+    std::vector<size_t> next(chains.size(), none);   // (the chain a chain goes on in)
+    std::vector<char> goesOn(chains.size(), 0);       // (a chain that is another's next)
+    {
+        auto onPage = [&](const Pt &p) { return finite(p) && p.x >= 0 && p.x <= w && p.y >= 0 && p.y <= h; };
+        auto edgeAway = [&](const Pt &p) { return std::min(std::min(p.x, w - p.x), std::min(p.y, h - p.y)); };
+        struct Gap {
+            double d;
+            size_t from, to;
+        };
+        std::vector<size_t> loose;   // (the chains with an end on the page)
+        std::vector<Gap> gaps;
+        for (size_t i = 0; i < chains.size(); i++)
+            if (chains[i].size() >= 2 && (onPage(chains[i].front()) || onPage(chains[i].back()))) loose.push_back(i);
+        if (loose.size() <= 256)   // (more of them: a broken file's loose pieces, each to the edge)
+            for (size_t a : loose)
+                for (size_t b : loose) {
+                    const Pt &e = chains[a].back(), &t = chains[b].front();
+                    if (a == b || !onPage(e) || !onPage(t)) continue;
+                    const double d = hypot(t.x - e.x, t.y - e.y);
+                    if (d < std::min(edgeAway(e), edgeAway(t))) gaps.push_back({d, a, b});
+                }
+        std::sort(gaps.begin(), gaps.end(), [](const Gap &a, const Gap &b) { return a.d != b.d ? a.d < b.d : a.from != b.from ? a.from < b.from : a.to < b.to; });
+        for (const Gap &g : gaps) {   // (the nearest first)
+            if (next[g.from] != none || goesOn[g.to]) continue;
+            size_t last = g.to;
+            while (next[last] != none) last = next[last];
+            if (last == g.from) continue;   // (back into itself: no ring made of them)
+            next[g.from] = g.to, goesOn[g.to] = 1;
+        }
+    }
+    std::vector<Pt> joined;
+    for (size_t head = 0; head < chains.size(); head++) {
+        if (goesOn[head]) continue;
+        joined.clear();
+        for (size_t k = next[head] == none ? none : head; k != none; k = next[k]) joined.insert(joined.end(), chains[k].begin(), chains[k].end());
+        const std::vector<Pt> &c = next[head] == none ? chains[head] : joined;
         Piece cur;
         auto finish = [&](bool onPage) {   // (onPage: the chain ends there)
             if (cur.pts.empty()) return;
