@@ -1383,7 +1383,7 @@ std::vector<std::vector<LatLon>> runs(const Doc &d, const std::vector<int64_t> &
 
 // The names' size (the font size, in metres): a street's follows the width its class is drawn at (OSM Carto's zoom 17
 // width), so a name fits its street - a main road's larger than a side street's, a path's the least; the places' and
-// the areas' names so many times a residential street's (placeKind; squares 1.2, parks 2, waters 1.5). Readable when
+// the areas' names so many times a residential street's (placeKind; squares and parks 1.2, waters 1.5). Readable when
 // zoomed in, not necessarily at 100 %.
 constexpr float kLabelOfWidth = 2.0f / 3;   // (of the street's whole drawn width: the user's, after trying 0.45)
 constexpr float kLabelMinM = 4.0f;       // (a path's - its line is a metre wide - readable among a park's paths: the user's)
@@ -1847,6 +1847,32 @@ nd::Box glyphBox(const Glyph &g, float adv) {
     return {x - r, y - r, x + r, y + r};
 }
 
+// A name wider than the room it has, broken at its spaces into two lines - three, if two are wider still - so that
+// the longest line is as short as it can be: the spaces the lines end at (none: one line). "Blaha Lujza ter" on
+// its square is "Blaha" over "Lujza ter", as on other maps.
+std::vector<size_t> lineBreaks(const Shaped &sh, double width) {
+    std::vector<size_t> ends, spaces;
+    if (sh.length <= width) return ends;
+    std::vector<float> to(sh.cps.size() + 1, 0);   // (the length before each glyph)
+    for (size_t i = 0; i < sh.cps.size(); i++) {
+        to[i + 1] = to[i] + sh.adv[i];
+        if (sh.cps[i] == ' ' && i > 0 && i + 1 < sh.cps.size()) spaces.push_back(i);
+    }
+    float best = sh.length;
+    for (size_t a : spaces) {
+        const float longest = std::max(to[a], sh.length - to[a + 1]);
+        if (longest < best) best = longest, ends = {a};
+    }
+    if (best > width && spaces.size() <= 32)   // (every pair of them tried: not of a name of a thousand words)
+        for (size_t i = 0; i < spaces.size(); i++)
+            for (size_t j = i + 1; j < spaces.size(); j++) {
+                const size_t a = spaces[i], b = spaces[j];
+                const float longest = std::max(to[a], std::max(to[b] - to[a + 1], sh.length - to[b + 1]));
+                if (longest < best) best = longest, ends = {a, b};
+            }
+    return ends;
+}
+
 // Tries to place a name: its glyphs and their boxes; false if any box leaves the page or meets a placed one.
 bool place(Label &l, const std::vector<float> &adv, double w, double h, const Occupied &occ, std::vector<nd::Box> &boxes) {
     boxes.clear();
@@ -1928,6 +1954,21 @@ bool areaPoint(const std::vector<std::vector<Pt>> &rings, double w, double h, Pt
     return dist >= 0;
 }
 
+// An area's width on the horizontal line through a point in it: from the nearest edge on the point's left to the
+// nearest on its right (a hole's too), the page's edges at most.
+double widthAt(const std::vector<std::vector<Pt>> &rings, const Pt &at, double w) {
+    double left = 0, right = w;
+    for (const auto &r : rings)
+        for (size_t k = 0, n = r.size(); k < n; k++) {
+            const Pt &a = r[k], &b = r[(k + 1) % n];
+            if ((a.y > at.y) == (b.y > at.y)) continue;
+            const double x = a.x + (at.y - a.y) * (b.x - a.x) / (b.y - a.y);
+            if (x <= at.x) left = std::max(left, x);
+            else right = std::min(right, x);
+        }
+    return right - left;
+}
+
 }   // namespace
 
 static void placeLabels(nitroosm &o, const Doc &d) {
@@ -1950,7 +1991,8 @@ static void placeLabels(nitroosm &o, const Doc &d) {
         Pt at;
         std::string name;
         float size;
-        uint32_t text;   // (grey for a town's, a district's ...: not taken for a street's name; a square's dark)
+        uint32_t text;   // (grey for a town's, a district's ...: not taken for a street's name; a square's green, as a park's)
+        bool square;         // (its letters slanted, as a park's)
         bool capital;        // (a country's: capital=yes)
         double population;   // (0 if not given)
         bool district;       // (a borough: a city's district, as large as a suburb's name)
@@ -1969,7 +2011,7 @@ static void placeLabels(nitroosm &o, const Doc &d) {
         // (a country's capital stands out: its name larger by a zoom step's worth - there a step before the other
         // cities' -, and dark where theirs are grey)
         const bool capital = t.is("capital", "yes");
-        places.push_back({at, std::string(labelName(t)), capital ? size * 1.4f : size, capital || t.is("place", "square") ? 0xff222222u : 0xff777777u, capital, population, t.is("place", "borough")});
+        places.push_back({at, std::string(labelName(t)), capital ? size * 1.4f : size, capital ? 0xff222222u : t.is("place", "square") ? 0xff46673bu : 0xff777777u, t.is("place", "square"), capital, population, t.is("place", "borough")});
     };
     for (const auto &n : d.nodeTags) {
         float size;
@@ -2034,7 +2076,7 @@ static void placeLabels(nitroosm &o, const Doc &d) {
         p.size *= base;
         if (glyphs >= o.maxGlyphs) break;
         if (!readable(p.size)) continue;
-        if (!shape(p.name, p.size, sh)) continue;
+        if (!shape(p.name, p.size, sh, p.square)) continue;
         Label l;
         l.size = p.size;
         l.text = p.text;
@@ -2050,28 +2092,41 @@ static void placeLabels(nitroosm &o, const Doc &d) {
         o.labels.push_back(std::move(l));
     }
     // the names of squares, parks and waters, in them (water first, then the larger): horizontal, where the area is
-    // widest from its edges; left out if the name is wider than the area's part on the page or the area too narrow
+    // widest from its edges; in two or three lines if it is wider than the area there (lineBreaks). Whether the name
+    // fits in the area is not looked at (the user's: a square's name runs past it on other maps too; "Blaha Lujza
+    // ter", 142 m of letters on a square 104 m wide there, was left out)
     std::stable_sort(o.areaNames.begin(), o.areaNames.end(), [](const AreaName &a, const AreaName &b) {
         if ((a.kind == kNameWater) != (b.kind == kNameWater)) return a.kind == kNameWater;
         return a.size > b.size;
     });
     for (const AreaName &a : o.areaNames) {
         if (glyphs >= o.maxGlyphs) break;
-        float size = (a.kind == kNameWater ? 1.5f : a.kind == kNamePark ? 2.0f : 1.2f) * base;   // (a park's large enough to read: the user's)
+        // (a square's and a park's alike, 1.2 times a street's name, green and slanted as a water's - an area's name,
+        // apart from the streets' -: the user's. "Erzsebet ter", a park in the data, was twice a street's and green,
+        // "Szabadsag ter" beside it, a square, 1.2 times and dark, both upright)
+        float size = (a.kind == kNameWater ? 1.5f : 1.2f) * base;
         Pt at;
         double room;
         Shaped sh;
-        if (!readable(size) || !areaPoint(a.rings, o.w, o.h, at, room) || room < 0.6 * size || !shape(a.name, size, sh, a.kind == kNameWater)) continue;
-        if (sh.length > 2 * room + 4 * size) continue;   // (far wider than the area there)
+        if (!readable(size) || !areaPoint(a.rings, o.w, o.h, at, room) || !shape(a.name, size, sh, true)) continue;
+        const std::vector<size_t> ends = lineBreaks(sh, widthAt(a.rings, at, o.w));
         Label l;
         l.size = size;
-        l.text = a.kind == kNameWater ? 0xff4d80b3 : a.kind == kNamePark ? 0xff46673b : 0xff222222;
-        float x = (float)(at.x - sh.length / 2), y = (float)(at.y + 0.35f * size);
-        for (size_t i = 0; i < sh.cps.size(); i++) {
-            l.glyphs.push_back({sh.faces[i], sh.cps[i], x, y, 0, size});
-            x += sh.adv[i];
+        l.text = a.kind == kNameWater ? 0xff4d80b3 : 0xff46673b;
+        std::vector<float> adv;   // (of the glyphs kept: the spaces the lines end at are not)
+        for (size_t line = 0, from = 0; line <= ends.size(); line++) {   // (each line centred on the point, the lines around it)
+            const size_t to = line < ends.size() ? ends[line] : sh.cps.size();
+            float length = 0;
+            for (size_t i = from; i < to; i++) length += sh.adv[i];
+            float x = (float)(at.x - length / 2), y = (float)(at.y + (0.35f + 1.15f * ((float)line - ends.size() / 2.0f)) * size);
+            for (size_t i = from; i < to; i++) {
+                l.glyphs.push_back({sh.faces[i], sh.cps[i], x, y, 0, size});
+                adv.push_back(sh.adv[i]);
+                x += sh.adv[i];
+            }
+            from = to + 1;
         }
-        if (!place(l, sh.adv, o.w, o.h, occ, boxes)) continue;
+        if (!place(l, adv, o.w, o.h, occ, boxes)) continue;
         for (const nd::Box &b : boxes) occ.add(b);
         labelBox(l);
         glyphs += l.glyphs.size();
