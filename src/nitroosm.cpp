@@ -2154,6 +2154,30 @@ static nitroosm *load(const void *data, size_t len) {
                     minlat = std::min(minlat, p.lat), maxlat = std::max(maxlat, p.lat);
                     minlon = std::min(minlon, p.lon), maxlon = std::max(maxlon, p.lon);
                 }
+    } else {
+        // (Stated, with sea on the page: cut to what is drawn in it, a twentieth of its longer side around it - what goes
+        // is water alone. A country's extract states the box of its waters: Monaco's is 15 x 30 km of sea with the town,
+        // 3 km of it, in a corner. A boundary's line is not in the box, it runs around those waters; a place's name is.
+        // An export of a box has its roads across every edge, nothing is cut off it; and a page with no sea stays as
+        // stated - a lone road across an empty box would leave a strip of it.)
+        double a0 = 1e9, b0 = 1e9, a1 = -1e9, b1 = -1e9;
+        bool sea = false;
+        auto add = [&](const LatLon &p) { a0 = std::min(a0, p.lat), a1 = std::max(a1, p.lat), b0 = std::min(b0, p.lon), b1 = std::max(b1, p.lon); };
+        for (const Feature &f : fs) {
+            if (f.style->layer == kBoundary) continue;
+            sea |= f.style->layer == kSea;
+            for (const auto *lines : {&f.lines, &f.open})
+                for (const auto &line : *lines)
+                    for (const LatLon &p : line) add(p);
+        }
+        for (const auto &n : doc.nodeTags) {
+            float size;
+            const LatLon *q = doc.nodes.find(n.first);
+            if (q && placeKind(n.second, &size)) add(*q);
+        }
+        const double k = std::max(0.01, std::cos((a0 + a1) / 2 * M_PI / 180)), around = 0.05 * std::max(a1 - a0, (b1 - b0) * k);   // (a degree of longitude is k of one of latitude)
+        a0 = std::max(minlat, a0 - around), a1 = std::min(maxlat, a1 + around), b0 = std::max(minlon, b0 - around / k), b1 = std::min(maxlon, b1 + around / k);
+        if (sea && a0 < a1 && b0 < b1) minlat = a0, maxlat = a1, minlon = b0, maxlon = b1;
     }
     std::unique_ptr<nitroosm> o(new nitroosm);
     o->maxGlyphs = glyphBudget(doc.xmlBytes);   // (a gzip'd file: the unpacked size)
