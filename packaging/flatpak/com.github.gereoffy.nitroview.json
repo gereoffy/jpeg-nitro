@@ -37,8 +37,8 @@
       "sources": [
         {
           "type": "archive",
-          "url": "https://downloads.videolan.org/pub/videolan/dav1d/1.5.4/dav1d-1.5.4.tar.xz",
-          "sha256": "686616b7c69eb88d44459391ab25cac13b6647a3b288835c5784e71c1514a5c5"
+          "url": "https://downloads.videolan.org/pub/videolan/dav1d/1.5.5/dav1d-1.5.5.tar.xz",
+          "sha256": "ca96b1d0ba3f01f55de7231d775892b64994ba061aaeeaaa4f662a390b3abf9e"
         }
       ]
     },
@@ -100,8 +100,8 @@
         },
         {
           "type": "archive",
-          "url": "https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz",
-          "sha256": "eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3",
+          "url": "https://github.com/facebook/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz",
+          "sha256": "2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8",
           "dest": "third_party/zstd"
         },
         {
@@ -123,8 +123,8 @@
         },
         {
           "type": "archive",
-          "url": "https://dev-www.libreoffice.org/src/lcms2-2.19.1.tar.gz",
-          "sha256": "bfc54f7bab59fbc921012014a8032e4cba4abd46db47d46b76416a8c0b2815c8",
+          "url": "https://dev-www.libreoffice.org/src/lcms2-2.20.tar.gz",
+          "sha256": "18ff5504fa9cc8a2b1f3591180d90ead16c8a2ea78e530523b46eab70e1ca6b9",
           "dest": "third_party/lcms2"
         },
         {
@@ -146,8 +146,8 @@
         },
         {
           "type": "archive",
-          "url": "https://archives.boost.io/release/1.89.0/source/boost_1_89_0.tar.bz2",
-          "sha256": "85a33fa22621b4f314f8e85e1a5e2a9363d22e4f4992925d4bb3bc631b5a0c7a",
+          "url": "https://archives.boost.io/release/1.93.0/source/boost_1_93_0.tar.bz2",
+          "sha256": "f398a9271c363c7a6bb51f57734db9226dd8a89be2bad6792ba906c9e5b0febb",
           "dest": "third_party/boost"
         }
       ]
