@@ -69,8 +69,8 @@
         },
         {
           "type": "archive",
-          "url": "https://github.com/LibreOffice/libcdr/archive/b5211a57af37dac59a04f6041822a07f4a7cf7d6.tar.gz",
-          "sha256": "243652ede879db2904c7a2d278715d2476d2e16c64808421d307ef789c0d171e",
+          "url": "https://github.com/LibreOffice/libcdr/archive/a6b13cf12b4810b637ba75d186f106ca92d2eb07.tar.gz",
+          "sha256": "2bc951e1b362a96b6fa3920f3ec5132250c0495372165e01eb738f7305c0b099",
           "dest": "third_party/libcdr"
         },
         {

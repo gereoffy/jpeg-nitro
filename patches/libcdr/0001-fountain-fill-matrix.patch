@@ -1,8 +1,8 @@
-From f0dac0e5a71614e29c8171ea61add44038904c0c Mon Sep 17 00:00:00 2001
+From 1cf05df20d5dc804872198497f1547ea6f335dca Mon Sep 17 00:00:00 2001
 From: A'rpi <arpi.git@interoot.hu>
 Date: Wed, 4 Nov 2026 19:08:31 +0100
-Subject: [PATCH 1/3] Fountain fills: the angle in the object's box, CorelDRAW
- X7's own matrix
+Subject: [PATCH] Fountain fills: the angle in the object's box, CorelDRAW X7's
+ own matrix
 
 A fountain fill's angle (versions 6+) is taken in the object's bounding box stretched to a
 square, as a direction: (w cos a, h sin a) on a box of w x h, then turned with the object as
@@ -29,10 +29,10 @@ segments followed, not their control points).
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  docs/cdr-format-notes.md        |  34 ++++++
- src/lib/CDRContentCollector.cpp | 190 +++++++++++++++++++++++++++-----
+ src/lib/CDRContentCollector.cpp | 189 +++++++++++++++++++++++++++-----
  src/lib/CDRParser.cpp           |  52 +++++++++
  src/lib/CDRTypes.h              |  14 ++-
- 4 files changed, 262 insertions(+), 28 deletions(-)
+ 4 files changed, 261 insertions(+), 28 deletions(-)
 
 diff --git a/docs/cdr-format-notes.md b/docs/cdr-format-notes.md
 index a6af8c5..4e1d7e7 100644
@@ -80,19 +80,18 @@ index a6af8c5..4e1d7e7 100644
    radial fills of CMX (vector patterns) came out linear.
  - Two-colour patterns: CorelDRAW 9's PDF export mirrors them (a diagonal hatch turns the other
 diff --git a/src/lib/CDRContentCollector.cpp b/src/lib/CDRContentCollector.cpp
-index 7c13585..012b953 100644
+index 3f6286f..3335f12 100644
 --- a/src/lib/CDRContentCollector.cpp
 +++ b/src/lib/CDRContentCollector.cpp
-@@ -9,6 +9,8 @@
- 
+@@ -10,6 +10,7 @@
  #include "CDRContentCollector.h"
  
-+#include <algorithm>
+ #include <algorithm>
 +#include <cfloat>
  #include <cmath>
  #include <cstdint>
  #include <limits>
-@@ -90,17 +92,111 @@ void normalizeAngle(double &angle)
+@@ -91,17 +92,111 @@ void normalizeAngle(double &angle)
      angle += 360;
  }
  
@@ -209,7 +208,7 @@ index 7c13585..012b953 100644
    return atan2(y1 - y0, x1 - x0);
  }
  
-@@ -1049,7 +1145,7 @@ void libcdr::CDRContentCollector::_fillProperties(librevenge::RVNGPropertyList &
+@@ -1056,7 +1151,7 @@ void libcdr::CDRContentCollector::_fillProperties(librevenge::RVNGPropertyList &
          }
          else if (m_currentFillStyle.gradient.m_stops.size() == 2)
          {
@@ -218,7 +217,7 @@ index 7c13585..012b953 100644
            normalizeAngle(angle);
            propList.insert("draw:fill", "gradient");
            propList.insert("draw:start-color", m_ps.getRGBColorString(m_currentFillStyle.gradient.m_stops[0].m_color));
-@@ -1101,7 +1197,7 @@ void libcdr::CDRContentCollector::_fillProperties(librevenge::RVNGPropertyList &
+@@ -1108,7 +1203,7 @@ void libcdr::CDRContentCollector::_fillProperties(librevenge::RVNGPropertyList &
          {
            propList.insert("draw:fill", "gradient");
            propList.insert("draw:style", "linear");
@@ -227,7 +226,7 @@ index 7c13585..012b953 100644
            angle += 90.0;
            normalizeAngle(angle);
            propList.insert("draw:angle", (int)angle);
-@@ -1125,33 +1221,77 @@ void libcdr::CDRContentCollector::_fillProperties(librevenge::RVNGPropertyList &
+@@ -1132,33 +1227,77 @@ void libcdr::CDRContentCollector::_fillProperties(librevenge::RVNGPropertyList &
            static const char *const types[] = { "linear", "linear", "radial", "conical", "square" };
            const CDRGradient &gradient = m_currentFillStyle.gradient;
            propList.insert("libcdr:gradient-type", types[gradient.m_type < 5 ? gradient.m_type : 0]);
@@ -324,7 +323,7 @@ index 7c13585..012b953 100644
            propList.insert("libcdr:gradient-stops", stops);
          }
 diff --git a/src/lib/CDRParser.cpp b/src/lib/CDRParser.cpp
-index ce61a63..c6dfc25 100644
+index ea7f840..abf56f3 100644
 --- a/src/lib/CDRParser.cpp
 +++ b/src/lib/CDRParser.cpp
 @@ -15,6 +15,7 @@
@@ -335,7 +334,7 @@ index ce61a63..c6dfc25 100644
  #include <sstream>
  #include <set>
  #ifndef BOOST_ALL_NO_LIB
-@@ -1519,6 +1520,7 @@ void libcdr::CDRParser::readFild(librevenge::RVNGInputStream *input, unsigned le
+@@ -1551,6 +1552,7 @@ void libcdr::CDRParser::readFild(librevenge::RVNGInputStream *input, unsigned le
  {
    if (!_redirectX6Chunk(&input, length))
      throw GenericException();
@@ -343,7 +342,7 @@ index ce61a63..c6dfc25 100644
    unsigned fillId = readU32(input);
    if (m_version >= 1300)
      input->seek(8, librevenge::RVNG_SEEK_CUR);
-@@ -1562,6 +1564,7 @@ void libcdr::CDRParser::readFild(librevenge::RVNGInputStream *input, unsigned le
+@@ -1594,6 +1596,7 @@ void libcdr::CDRParser::readFild(librevenge::RVNGInputStream *input, unsigned le
      }
      gradient.m_angle = readAngle(input);
      gradient.m_objectAngle = m_version >= 600;   // (CorelDRAW 5: -47.5 for a fill of 0 on an object turned by it)
@@ -351,9 +350,9 @@ index ce61a63..c6dfc25 100644
      gradient.m_centerXOffset = readInteger(input);
      gradient.m_centerYOffset = readInteger(input);
      if (m_version >= 600)
-@@ -1586,6 +1589,55 @@ void libcdr::CDRParser::readFild(librevenge::RVNGInputStream *input, unsigned le
+@@ -1618,6 +1621,55 @@ void libcdr::CDRParser::readFild(librevenge::RVNGInputStream *input, unsigned le
          input->seek(3, librevenge::RVNG_SEEK_CUR);
-       gradient.m_stops.push_back(stop);
+       gradient.addStop(stop);
      }
 +    // the fill's matrix in the object's box (CorelDRAW X7's fountain fills, which CorelDRAW 2024
 +    // writes in its version 15 files too; not in CorelDRAW X5's, whose records end before it, nor
@@ -408,7 +407,7 @@ index ce61a63..c6dfc25 100644
    break;
    case 7: // Pattern
 diff --git a/src/lib/CDRTypes.h b/src/lib/CDRTypes.h
-index d610148..100a209 100644
+index d78de7f..03aeb4f 100644
 --- a/src/lib/CDRTypes.h
 +++ b/src/lib/CDRTypes.h
 @@ -68,9 +68,11 @@ struct CDRGradientStop
@@ -439,6 +438,6 @@ index d610148..100a209 100644
    CDRGradient()
 -    : m_type(0), m_mode(0), m_angle(0.0), m_midPoint(0.0), m_edgeOffset(0), m_centerXOffset(0), m_centerYOffset(0), m_objectAngle(false), m_stops() {}
 +    : m_type(0), m_mode(0), m_angle(0.0), m_midPoint(0.0), m_edgeOffset(0), m_centerXOffset(0), m_centerYOffset(0), m_objectAngle(false), m_boxAngle(false), m_hasMatrix(false), m_matrix{1.0, 0.0, 0.0, 1.0, 0.0, 0.0}, m_spread(0), m_stopMidPoints(false), m_acceleration(0.0), m_stops() {}
- };
- 
- struct CDRImageFill
+   // the stop offsets are whole percentages, so a real gradient has at most 101 stops
+   void addStop(const CDRGradientStop &stop)
+   {
