@@ -2116,6 +2116,10 @@ static void features(const Doc &d, std::vector<Feature> &out) {
                 if (m.type == 'w') addBoundary(m.ref, adminLevel(r.tags));
     for (const Way &w : d.ways)
         if (adminLevel(w.tags)) addBoundary(w.id, adminLevel(w.tags));
+    // (The list's room at once - a way gives one feature, one more as a boundary's line, a relation one: growing by
+    // doubling, the list is in memory twice each time it grows, and its last growth was the most memory a PBF's
+    // load took.)
+    out.reserve(out.size() + d.ways.size() + boundary.size() + d.rels.size());
     for (const Way &w : d.ways) {
         bool closed = w.nds.size() >= 4 && w.nds.front() == w.nds.back();
         const bool early = w.early && !d.stale;   // (looked up when it was read)
