@@ -1604,7 +1604,10 @@ bool closeChains(const std::vector<std::vector<Pt>> &chains, double w, double h,
 }
 // The sea's rings on a page (0..w, 0..h), from the coast's chains. OSM has no sea, only its coastline: ways with the
 // land on their left and the sea on their right. A chain is cut where it leaves the page; an end inside the page -
-// the coast goes on in a country the file does not have - is taken straight to the nearest edge. From where a piece
+// the coast goes on in a country the file does not have - is taken straight to the nearest edge, but not to one the
+// coast runs away from there, by the way its last stretch ran (New York's coast ends at Connecticut running
+// north-east, 66 km from the page's bottom edge and 158 km from its right one: taken south, across Long Island, all
+// the sea east of that line was left land). From where a piece
 // ends the edge is followed clockwise (the sea stays on the right) to the next piece's start met there, and that
 // piece followed, until the ring is back at its first piece. What lies on the sea's side of a cut end is sea then,
 // a neighbour's land too: the file does not say where that coast runs.
@@ -1638,8 +1641,24 @@ void closeCoast(const std::vector<std::vector<Pt>> &chains, double w, double h, 
         const double d[4] = {fabs(p.y), fabs(w - p.x), fabs(h - p.y), fabs(p.x)};
         return (int)(std::min_element(d, d + 4) - d);
     };
-    auto toEdge = [&](const Pt &p) {
-        const int k = nearest(p);
+    // (which way a chain runs on beyond an end of it: from where it is a tenth of the page back, to that end; a
+    // piece that never gets that far - a stub of a way across a border - does not say: 0, 0)
+    const double back = 0.1 * std::min(w, h);
+    auto beyond = [&](const std::vector<Pt> &c, bool end) {
+        const Pt &e = end ? c.back() : c.front();
+        for (size_t i = 1; i < c.size(); i++) {
+            const Pt &q = end ? c[c.size() - 1 - i] : c[i];
+            if (finite(q) && hypot(q.x - e.x, q.y - e.y) >= back) return Pt{e.x - q.x, e.y - q.y};
+        }
+        return Pt{0, 0};
+    };
+    // (an end on the page, straight to the nearest edge of those it runs towards; none said: the nearest of all)
+    auto toEdge = [&](const Pt &p, const Pt &dir) {
+        const double d[4] = {p.y, w - p.x, h - p.y, p.x}, toward[4] = {-dir.y, dir.x, dir.y, -dir.x};
+        int k = -1;
+        for (int i = 0; i < 4; i++)
+            if (toward[i] > 0 && (k < 0 || d[i] < d[k])) k = i;
+        if (k < 0) k = nearest(p);
         return k == 0 ? Pt{p.x, 0} : k == 1 ? Pt{w, p.y} : k == 2 ? Pt{p.x, h} : Pt{0, p.y};
     };
     auto along = [&](const Pt &p) {
@@ -1687,7 +1706,7 @@ void closeCoast(const std::vector<std::vector<Pt>> &chains, double w, double h, 
         Piece cur;
         auto finish = [&](bool onPage) {   // (onPage: the chain ends there)
             if (cur.pts.empty()) return;
-            if (onPage) cur.pts.push_back(toEdge(cur.pts.back()));
+            if (onPage) cur.pts.push_back(toEdge(cur.pts.back(), beyond(c, true)));
             if (cur.pts.size() >= 2) ps.push_back(std::move(cur));
             cur = Piece();
         };
@@ -1699,7 +1718,7 @@ void closeCoast(const std::vector<std::vector<Pt>> &chains, double w, double h, 
             }
             const double dx = c[i + 1].x - c[i].x, dy = c[i + 1].y - c[i].y;
             if (cur.pts.empty()) {
-                if (i == 0 && t0 <= 0) cur.pts.push_back(toEdge(c[0]));   // (the chain starts on the page)
+                if (i == 0 && t0 <= 0) cur.pts.push_back(toEdge(c[0], beyond(c, false)));   // (the chain starts on the page)
                 cur.pts.push_back({c[i].x + t0 * dx, c[i].y + t0 * dy});
             }
             cur.pts.push_back({c[i].x + t1 * dx, c[i].y + t1 * dy});
