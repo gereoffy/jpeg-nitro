@@ -2982,7 +2982,9 @@ int nitroosm_render(nitroosm *osm, int page, uint8_t *bgra, int w, int h, size_t
     for (const Drawn &drawn : osm->order) {
         if ((++n & 255) == 0 && cancelled && cancelled(ctx)) return 1;
         const nd::Box &box = drawn.box;
-        if (!nd::touches(view, box.x0, box.y0, box.x1, box.y1)) continue;
+        // (a pixel around its box: a stroke is drawn a pixel wide at least, its square caps' corners and a spread dot
+        // reach past the half width the box has - a band leaving it out would miss that ink on its edge row)
+        if (!nd::touches(view, box.x0, box.y0, box.x1, box.y1, 1 / scale)) continue;
         const Item &it = osm->items[drawn.item];
         const bool stroked = it.stroke >> 24;
         float alpha = it.alpha, period = 0, on = 0;
