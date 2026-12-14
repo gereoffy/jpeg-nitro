@@ -1,10 +1,12 @@
 librevenge changes for nitrocdr (scripts/get-deps.sh applies this after downloading):
 - RVNGProperty::getBinaryData(): the data of a binary property (embedded images) without
   converting it to base64 and back
-- property lists are moved, not deep-copied: RVNGPropertyList / RVNGPropertyListVector move
-  constructors, RVNGPropertyListVector::append(RVNGPropertyList &&), at() and
-  RVNGPropertyList::insert(name, RVNGPropertyListVector &&); inserting a property no longer
-  clones it once more on its way into the map (RVNGPropertyListElement is moved);
+- property lists are moved, not deep-copied: RVNGPropertyList's move constructor (0.0.7 has one)
+  noexcept and without an allocation (std::vector<RVNGPropertyList>, a path's nodes, moves them
+  only when it is noexcept: it copied them as it grew), its move assignment noexcept;
+  RVNGPropertyListVector's move constructor, RVNGPropertyListVector::append(RVNGPropertyList &&),
+  at() and RVNGPropertyList::insert(name, RVNGPropertyListVector &&); inserting a property no
+  longer clones it once more on its way into the map (RVNGPropertyListElement is moved);
   LIBREVENGE_PROPERTYLIST_MOVE tells libcdr it can use these
 - RVNGPropertyList::insert(name, string) tries the number / unit parsers (slow: boost::spirit
   rebuilding its tables) only for strings that can start a number
@@ -24,7 +26,7 @@ And a fix:
  enum RVNGUnit { RVNG_INCH, RVNG_PERCENT, RVNG_POINT, RVNG_TWIP, RVNG_GENERIC, RVNG_UNIT_ERROR };
  
  class REVENGE_API RVNGProperty
-@@ -38,6 +40,11 @@
+@@ -38,6 +40,11 @@ public:
  	/** returns the property unit when possible. If not, returns RVNG_UNIT_ERROR */
  	virtual RVNGUnit getUnit() const = 0;
  	virtual RVNGString getStr() const = 0;
@@ -36,22 +38,9 @@ And a fix:
  	virtual RVNGProperty *clone() const = 0;
  };
  
---- a/src/lib/RVNGProperty.cpp
-+++ b/src/lib/RVNGProperty.cpp
-@@ -102,6 +102,10 @@
- 		return RVNG_UNIT_ERROR;
- 	}
- 	virtual RVNGString getStr() const;
-+	virtual const RVNGBinaryData *getBinaryData() const
-+	{
-+		return &m_data;
-+	}
- 	virtual RVNGProperty *clone() const;
- 
- private:
 --- a/inc/librevenge/RVNGPropertyList.h
 +++ b/inc/librevenge/RVNGPropertyList.h
-@@ -35,11 +35,18 @@
+@@ -35,12 +35,17 @@ class RVNGPropertyListImpl;
  class RVNGPropertyListIterImpl;
  class RVNGPropertyListVector;
  
@@ -63,14 +52,14 @@ And a fix:
  public:
  	RVNGPropertyList();
  	RVNGPropertyList(const RVNGPropertyList &);
+-	RVNGPropertyList(RVNGPropertyList &&);
 +	// moved, not copied: std::vector<RVNGPropertyList> (a path's nodes) grows without deep copies
 +	// (only destroying or assigning the moved-from list is allowed)
 +	RVNGPropertyList(RVNGPropertyList &&) noexcept;
-+	RVNGPropertyList &operator=(RVNGPropertyList &&) noexcept;
  	virtual ~RVNGPropertyList();
  	void insert(const char *name, RVNGProperty *prop);
  	void insert(const char *name, const char *val);
-@@ -50,6 +57,7 @@
+@@ -51,6 +56,7 @@ public:
  	void insert(const char *name, const unsigned char *buffer, const unsigned long bufferSize);
  	void insert(const char *name, const RVNGBinaryData &data);
  	void insert(const char *name, const RVNGPropertyListVector &vec);
@@ -78,9 +67,73 @@ And a fix:
  	void remove(const char *name);
  	void clear();
  	bool empty() const;
+@@ -58,7 +64,7 @@ public:
+ 	const RVNGProperty *operator[](const char *name) const;
+ 	const RVNGPropertyListVector *child(const char *name) const;
+ 	const RVNGPropertyList &operator=(const RVNGPropertyList &propList);
+-	const RVNGPropertyList &operator=(RVNGPropertyList &&propList);
++	const RVNGPropertyList &operator=(RVNGPropertyList &&propList) noexcept;
+ 
+ 	RVNGString getPropString() const;
+ 
+--- a/inc/librevenge/RVNGPropertyListVector.h
++++ b/inc/librevenge/RVNGPropertyListVector.h
+@@ -35,6 +35,7 @@ class REVENGE_API RVNGPropertyListVector : public RVNGProperty
+ {
+ public:
+ 	RVNGPropertyListVector(const RVNGPropertyListVector &);
++	RVNGPropertyListVector(RVNGPropertyListVector &&) noexcept;   // (the moved-from one may only be destroyed)
+ 	RVNGPropertyListVector();
+ 	virtual ~RVNGPropertyListVector();
+ 
+@@ -46,11 +47,13 @@ public:
+ 	RVNGProperty *clone() const;
+ 
+ 	void append(const RVNGPropertyList &elem);
++	void append(RVNGPropertyList &&elem);   // (moved: no deep copy)
+ 	void append(const RVNGPropertyListVector &vec);
+ 	unsigned long count() const;
+ 	bool empty() const;
+ 	void clear();
+ 	const RVNGPropertyList &operator[](unsigned long index) const;
++	RVNGPropertyList &at(unsigned long index);   // (to move an element out)
+ 	RVNGPropertyListVector &operator=(const RVNGPropertyListVector &vect);
+ 
+ 	RVNGString getPropString() const;
+--- a/src/lib/RVNGOLEStream.cpp
++++ b/src/lib/RVNGOLEStream.cpp
+@@ -781,11 +781,11 @@ void librevenge::Header::load(const unsigned char *buffer, unsigned long size)
+ 		return;
+ 	m_revision = (unsigned) readU16(buffer+0x18);
+ 	m_shift_bbat      = (unsigned int) readU16(buffer + 0x1e);
+-	if (m_shift_bbat > 31)
+-		m_shift_bbat = 31;
++	if (m_shift_bbat > 30)   // (compute_block_size takes at most 30; valid() refuses such a file)
++		m_shift_bbat = 30;
+ 	m_shift_sbat      = (unsigned int) readU16(buffer + 0x20);
+-	if (m_shift_sbat > 31)
+-		m_shift_sbat = 31;
++	if (m_shift_sbat > 30)
++		m_shift_sbat = 30;
+ 	m_num_bat      = (unsigned int) readU32(buffer + 0x2c);
+ 	m_start_dirent = (unsigned int) readU32(buffer + 0x30);
+ 	m_threshold    = (unsigned int) readU32(buffer + 0x38);
+--- a/src/lib/RVNGProperty.cpp
++++ b/src/lib/RVNGProperty.cpp
+@@ -104,6 +104,10 @@ public:
+ 		return RVNG_UNIT_ERROR;
+ 	}
+ 	virtual RVNGString getStr() const;
++	virtual const RVNGBinaryData *getBinaryData() const
++	{
++		return &m_data;
++	}
+ 	virtual RVNGProperty *clone() const;
+ 
+ private:
 --- a/src/lib/RVNGPropertyList.cpp
 +++ b/src/lib/RVNGPropertyList.cpp
-@@ -105,6 +105,9 @@
+@@ -132,6 +132,9 @@ public:
  	 */
  	RVNGPropertyListElement(RVNGProperty *prop, RVNGPropertyListVector *vec)
  		: m_prop(prop), m_vec(vec) {}
@@ -90,7 +143,7 @@ And a fix:
  	~RVNGPropertyListElement()
  	{
  	}
-@@ -170,7 +173,7 @@
+@@ -197,7 +200,7 @@ void RVNGPropertyListImpl::insert(const char *name, RVNGProperty *prop)
  		i->second.m_prop.reset(prop);
  		return;
  	}
@@ -99,7 +152,7 @@ And a fix:
  }
  
  void RVNGPropertyListImpl::insert(const char *name, RVNGPropertyListVector *vec)
-@@ -182,7 +185,7 @@
+@@ -209,7 +212,7 @@ void RVNGPropertyListImpl::insert(const char *name, RVNGPropertyListVector *vec)
  		i->second.m_vec.reset(vec);
  		return;
  	}
@@ -108,7 +161,7 @@ And a fix:
  }
  
  void RVNGPropertyListImpl::remove(const char *name)
-@@ -210,10 +213,22 @@
+@@ -237,14 +240,14 @@ RVNGPropertyList::RVNGPropertyList() :
  }
  
  RVNGPropertyList::RVNGPropertyList(const RVNGPropertyList &propList) :
@@ -117,22 +170,17 @@ And a fix:
  {
  }
  
+-RVNGPropertyList::RVNGPropertyList(RVNGPropertyList &&propList) :
+-	m_impl(new RVNGPropertyListImpl())
 +RVNGPropertyList::RVNGPropertyList(RVNGPropertyList &&propList) noexcept :
 +	m_impl(propList.m_impl)
-+{
-+	propList.m_impl = nullptr;
-+}
-+
-+RVNGPropertyList &RVNGPropertyList::operator=(RVNGPropertyList &&propList) noexcept
-+{
-+	std::swap(m_impl, propList.m_impl);
-+	return *this;
-+}
-+
- RVNGPropertyList::~RVNGPropertyList()
  {
- 	delete m_impl;
-@@ -241,15 +256,20 @@
+-	std::swap(m_impl, propList.m_impl);
++	propList.m_impl = nullptr;
+ }
+ 
+ RVNGPropertyList::~RVNGPropertyList()
+@@ -274,15 +277,20 @@ void RVNGPropertyList::insert(const char *name, const char *val)
  
  void RVNGPropertyList::insert(const char *name, const RVNGString &val)
  {
@@ -155,7 +203,7 @@ And a fix:
  	{
  		insert(name, valDouble, valUnit);
  		return;
-@@ -292,6 +312,11 @@
+@@ -325,6 +333,11 @@ void RVNGPropertyList::insert(const char *name, const RVNGPropertyListVector &ve
  	m_impl->insert(name, static_cast<RVNGPropertyListVector *>(vec.clone()));
  }
  
@@ -167,30 +215,15 @@ And a fix:
  void RVNGPropertyList::remove(const char *name)
  {
  	m_impl->remove(name);
---- a/inc/librevenge/RVNGPropertyListVector.h
-+++ b/inc/librevenge/RVNGPropertyListVector.h
-@@ -35,6 +35,7 @@
+@@ -337,7 +350,7 @@ const RVNGPropertyList &RVNGPropertyList::operator=(const RVNGPropertyList &prop
+ 	return *this;
+ }
+ 
+-const RVNGPropertyList &RVNGPropertyList::operator=(RVNGPropertyList &&propList)
++const RVNGPropertyList &RVNGPropertyList::operator=(RVNGPropertyList &&propList) noexcept
  {
- public:
- 	RVNGPropertyListVector(const RVNGPropertyListVector &);
-+	RVNGPropertyListVector(RVNGPropertyListVector &&) noexcept;   // (the moved-from one may only be destroyed)
- 	RVNGPropertyListVector();
- 	virtual ~RVNGPropertyListVector();
- 
-@@ -46,11 +47,13 @@
- 	RVNGProperty *clone() const;
- 
- 	void append(const RVNGPropertyList &elem);
-+	void append(RVNGPropertyList &&elem);   // (moved: no deep copy)
- 	void append(const RVNGPropertyListVector &vec);
- 	unsigned long count() const;
- 	bool empty() const;
- 	void clear();
- 	const RVNGPropertyList &operator[](unsigned long index) const;
-+	RVNGPropertyList &at(unsigned long index);   // (to move an element out)
- 	RVNGPropertyListVector &operator=(const RVNGPropertyListVector &vect);
- 
- 	RVNGString getPropString() const;
+ 	std::swap(m_impl, propList.m_impl);
+ 	return *this;
 --- a/src/lib/RVNGPropertyListVector.cpp
 +++ b/src/lib/RVNGPropertyListVector.cpp
 @@ -20,6 +20,7 @@
@@ -201,7 +234,7 @@ And a fix:
  #include <vector>
  
  namespace librevenge
-@@ -34,6 +35,10 @@
+@@ -34,6 +35,10 @@ public:
  	{
  		m_vector.push_back(elem);
  	}
@@ -212,7 +245,7 @@ And a fix:
  	unsigned long count() const
  	{
  		return m_vector.size();
-@@ -95,6 +100,12 @@
+@@ -95,6 +100,12 @@ RVNGPropertyListVector::RVNGPropertyListVector(const RVNGPropertyListVector &vec
  {
  }
  
@@ -225,7 +258,7 @@ And a fix:
  RVNGPropertyListVector::RVNGPropertyListVector() :
  	m_impl(new RVNGPropertyListVectorImpl)
  {
-@@ -135,6 +146,11 @@
+@@ -135,6 +146,11 @@ void RVNGPropertyListVector::append(const RVNGPropertyList &elem)
  	m_impl->append(elem);
  }
  
@@ -237,7 +270,7 @@ And a fix:
  void RVNGPropertyListVector::append(const RVNGPropertyListVector &vec)
  {
  	std::vector<RVNGPropertyList> &other = vec.m_impl->m_vector;
-@@ -162,6 +178,11 @@
+@@ -162,6 +178,11 @@ const RVNGPropertyList &RVNGPropertyListVector::operator[](unsigned long index)
  	return m_impl->operator[](index);
  }
  
@@ -249,21 +282,3 @@ And a fix:
  RVNGPropertyListVector &RVNGPropertyListVector::operator=(const RVNGPropertyListVector &vect)
  {
  	m_impl->m_vector = vect.m_impl->m_vector;
---- a/src/lib/RVNGOLEStream.cpp
-+++ b/src/lib/RVNGOLEStream.cpp
-@@ -777,11 +777,11 @@
- 		return;
- 	m_revision = (unsigned) readU16(buffer+0x18);
- 	m_shift_bbat      = (unsigned int) readU16(buffer + 0x1e);
--	if (m_shift_bbat > 31)
--		m_shift_bbat = 31;
-+	if (m_shift_bbat > 30)   // (compute_block_size takes at most 30; valid() refuses such a file)
-+		m_shift_bbat = 30;
- 	m_shift_sbat      = (unsigned int) readU16(buffer + 0x20);
--	if (m_shift_sbat > 31)
--		m_shift_sbat = 31;
-+	if (m_shift_sbat > 30)
-+		m_shift_sbat = 30;
- 	m_num_bat      = (unsigned int) readU32(buffer + 0x2c);
- 	m_start_dirent = (unsigned int) readU32(buffer + 0x30);
- 	m_threshold    = (unsigned int) readU32(buffer + 0x38);

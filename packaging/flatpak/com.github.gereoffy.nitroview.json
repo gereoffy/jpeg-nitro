@@ -112,8 +112,8 @@
         },
         {
           "type": "archive",
-          "url": "https://dev-www.libreoffice.org/src/librevenge-0.0.6.tar.bz2",
-          "sha256": "52a65e904d255dbdd97a8b7bb28d6574e14f999eb01416aff004502406d0904d",
+          "url": "https://dev-www.libreoffice.org/src/librevenge-0.0.7.tar.bz2",
+          "sha256": "53b8a75d40f3161d912406d5f43db3ee0324f8563b1bc37d108c7700e46faaee",
           "dest": "third_party/librevenge"
         },
         {
