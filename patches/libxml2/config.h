@@ -16,4 +16,4 @@
 #define HAVE_STAT 1
 #endif
 #define PACKAGE "libxml2"
-#define VERSION "2.13.8"
+#define VERSION "2.15.4"
