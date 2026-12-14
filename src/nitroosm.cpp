@@ -1391,12 +1391,20 @@ struct Item {
     uint32_t fill = 0, stroke = 0;
     float width = 0, alpha = 1;   // (metres)
     std::vector<float> dash;      // (metres)
-    nd::Box box{0, 0, 0, 0};
     // the drawing order: the Layer, a road's layer tag, its pass (0 casings, 1 fills), its rank; a land cover's size
     int group = 0, layer = 0, rank = 0;
     uint8_t pass = 0;
     bool fade = false;   // (Style::fade; with pass in an int's room: there are millions of items)
     double size = 0;
+};
+
+// An item's place in the drawing order: its number among the items, with its box. The items stay where they were built;
+// a render goes through these alone, 20 bytes each and in memory order, and takes up an item only when its box is in
+// view. (Sorting the items themselves took room for every one of them again, the most memory a load took on a map of
+// many items; and a render zoomed in, which is this pass and little else, read a box out of every 96 bytes.)
+struct Drawn {
+    nd::Box box;
+    uint32_t item;
 };
 
 // A feature as read: what it is drawn as, its rings (an area's, closed) or its line, in latitude and longitude; an
@@ -1913,7 +1921,8 @@ struct nitroosm {
     Frame frame;
     double w = 0, h = 0;
     uint32_t paper = kLandColor;
-    std::vector<Item> items;       // (in drawing order)
+    std::vector<Item> items;       // (as they were built)
+    std::vector<Drawn> order;      // (the items in drawing order: Drawn)
     std::vector<Label> labels;     // (placed at load: drawn over the items when large enough to read)
     std::vector<AreaName> areaNames;   // (while loading: the named areas, for placeLabels)
     size_t maxGlyphs = 100000;     // (glyphBudget of the file)
@@ -1925,7 +1934,7 @@ static float z17(const nitroosm &o) { return (float)(2 * M_PI * kR / 256 / 13107
 
 static void addItem(nitroosm &o, Item it) {
     float m = it.stroke >> 24 ? it.width / 2 : 0;
-    it.box = nd::pathBox(it.path.get(), m);
+    o.order.push_back({nd::pathBox(it.path.get(), m), (uint32_t)o.items.size()});
     o.items.push_back(std::move(it));
 }
 
@@ -2841,14 +2850,18 @@ static nitroosm *load(const void *data, size_t len) {
     whole.reset();
     size_t items = 0;   // (their room made at once: two of what has an edge under its line - a road, a path, a boundary)
     for (const Feature &f : fs) items += !f.style->area && f.style->edge >> 24 ? 2 : 1;
+    if (items > UINT32_MAX) return nullptr;   // (Drawn numbers them in 32 bits)
     o->items.reserve(items);
+    o->order.reserve(items);
     for (Feature &f : fs) {   // (a feature's points go as its items are made)
         addFeature(*o, f);
         std::vector<std::vector<LatLon>>().swap(f.lines);
         std::vector<std::vector<LatLon>>().swap(f.open);
     }
     std::vector<Feature>().swap(fs);
-    std::stable_sort(o->items.begin(), o->items.end(), [](const Item &a, const Item &b) {
+    const std::vector<Item> &built = o->items;
+    std::stable_sort(o->order.begin(), o->order.end(), [&built](const Drawn &x, const Drawn &y) {
+        const Item &a = built[x.item], &b = built[y.item];
         if (a.group != b.group) return a.group < b.group;
         if (a.group == kSea) return a.rank != b.rank ? a.rank < b.rank : a.size > b.size;   // (the sea, then what is in it)
         if (a.group == kLandcover) return a.size > b.size;
@@ -2966,9 +2979,11 @@ int nitroosm_render(nitroosm *osm, int page, uint8_t *bgra, int w, int h, size_t
     plutovg_canvas_set_fill_rule(c, PLUTOVG_FILL_RULE_EVEN_ODD);
     size_t n = 0;
     bool square = false;
-    for (const Item &it : osm->items) {
+    for (const Drawn &drawn : osm->order) {
         if ((++n & 255) == 0 && cancelled && cancelled(ctx)) return 1;
-        if (!nd::touches(view, it.box.x0, it.box.y0, it.box.x1, it.box.y1)) continue;
+        const nd::Box &box = drawn.box;
+        if (!nd::touches(view, box.x0, box.y0, box.x1, box.y1)) continue;
+        const Item &it = osm->items[drawn.item];
         const bool stroked = it.stroke >> 24;
         float alpha = it.alpha, period = 0, on = 0;
         int dashes = stroked ? (int)it.dash.size() : 0;
@@ -2978,10 +2993,10 @@ int nitroosm_render(nitroosm *osm, int page, uint8_t *bgra, int w, int h, size_t
             dashes = 0;
         }
         if (it.fade) alpha *= std::max(0.3f, std::min(1.f, it.width * (float)scale));
-        if (stroked && std::max(it.box.x1 - it.box.x0, it.box.y1 - it.box.y0) * scale < 1) {   // (under a pixel: spread)
+        if (stroked && std::max(box.x1 - box.x0, box.y1 - box.y0) * scale < 1) {   // (under a pixel: spread)
             const float m = it.width / 2, d = std::max(it.width * (float)scale, 1.f);   // (the box has m around the path)
-            const float gx0 = (float)((it.box.x0 + m - x0) * scale), gy0 = (float)((it.box.y0 + m - y0) * scale);
-            const float gx1 = std::max(gx0 + 1e-3f, (float)((it.box.x1 - m - x0) * scale)), gy1 = std::max(gy0 + 1e-3f, (float)((it.box.y1 - m - y0) * scale));
+            const float gx0 = (float)((box.x0 + m - x0) * scale), gy0 = (float)((box.y0 + m - y0) * scale);
+            const float gx1 = std::max(gx0 + 1e-3f, (float)((box.x1 - m - x0) * scale)), gy1 = std::max(gy0 + 1e-3f, (float)((box.y1 - m - y0) * scale));
             double area, perimeter;
             int subpaths;
             widening(it.path.get(), scale, &area, &perimeter, &subpaths);
@@ -2995,7 +3010,7 @@ int nitroosm_render(nitroosm *osm, int page, uint8_t *bgra, int w, int h, size_t
             plutovg_canvas_fill_path(c, it.path.get());
         }
         if (stroked) {
-            if (!it.dash.empty() && !nd::within(view, it.box.x0, it.box.y0, it.box.x1, it.box.y1, scale)) continue;
+            if (!it.dash.empty() && !nd::within(view, box.x0, box.y0, box.x1, box.y1, scale)) continue;
             // (2 pixels wide at most: its caps square and its corners bevelled, as nitropdf draws such a stroke - a quarter
             // of the time, the round ones' arcs cannot be seen)
             if (square != it.width * scale <= 2) {
