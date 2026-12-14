@@ -2879,6 +2879,76 @@ void nitroosm_size(const nitroosm *osm, int page, double *w, double *h) {
     *h = osm->h;
 }
 
+// A stroked item smaller than a pixel - most of a city's buildings and road pieces on a whole state's page - is not
+// handed to plutovg (3 microseconds an item, half of it its stroker's round joins and caps): the area its stroke covers
+// (the path widened by the stroke: area + perimeter * d / 2 + a disc of d a subpath; an open line's perimeter is twice
+// its length) is spread evenly over its box widened by d / 2 and blended into the pixels that box overlaps. What a pixel
+// gets is what plutovg's coverage would give it, to a few levels: the picture does not fade.
+
+// (the target's pixels: premultiplied BGRA; rgba's colour unpremultiplied, its alpha times a)
+static inline void blendPixel(uint8_t *p, uint32_t rgba, float a) {
+    a = std::min(1.f, a * (rgba >> 24) / 255.0f);
+    if (!(a > 0)) return;
+    const float k = 1 - a;
+    p[0] = (uint8_t)((rgba & 255) * a + p[0] * k + 0.5f);
+    p[1] = (uint8_t)((rgba >> 8 & 255) * a + p[1] * k + 0.5f);
+    p[2] = (uint8_t)((rgba >> 16 & 255) * a + p[2] * k + 0.5f);
+    p[3] = (uint8_t)(255 * a + p[3] * k + 0.5f);
+}
+
+// covered pixels' worth spread over x0 .. x1, y0 .. y1 (pixels; a pixel or two across)
+static void spread(uint8_t *bgra, int w, int h, size_t pitch, float x0, float y0, float x1, float y1, float covered, uint32_t rgba,
+                   float alpha) {
+    if (!(x1 > x0 && y1 > y0 && covered > 0)) return;
+    const float density = std::min(1.f, covered / ((x1 - x0) * (y1 - y0)));
+    const int ix0 = std::max(0, (int)std::floor(x0)), iy0 = std::max(0, (int)std::floor(y0));
+    const int ix1 = std::min(w - 1, (int)std::ceil(x1) - 1), iy1 = std::min(h - 1, (int)std::ceil(y1) - 1);
+    for (int y = iy0; y <= iy1; y++) {
+        const float oy = std::min(y + 1.f, y1) - std::max((float)y, y0);
+        if (oy <= 0) continue;
+        uint8_t *row = bgra + (size_t)y * pitch;
+        for (int x = ix0; x <= ix1; x++) {
+            const float ox = std::min(x + 1.f, x1) - std::max((float)x, x0);
+            if (ox > 0) blendPixel(row + (size_t)x * 4, rgba, alpha * ox * oy * density);
+        }
+    }
+}
+
+// a path's area (its closed subpaths', even-odd as they never overlap this small), its perimeter as a stroke widens it,
+// its subpaths; in pixels
+static void widening(const plutovg_path_t *path, double scale, double *area, double *perimeter, int *subpaths) {
+    plutovg_path_iterator_t it;
+    plutovg_path_iterator_init(&it, path);
+    plutovg_point_t pts[3], start{0, 0}, cur{0, 0};
+    double a = 0, sub = 0, len = 0, per = 0;
+    int n = 0;
+    bool open = false;
+    auto end = [&](bool closed) {
+        if (open) per += closed ? len : 2 * len, a += closed ? std::fabs(sub) / 2 : 0;
+        open = false;
+    };
+    auto to = [&](plutovg_point_t q) {
+        len += std::hypot(q.x - cur.x, q.y - cur.y), sub += (double)cur.x * q.y - (double)q.x * cur.y;
+        cur = q;
+    };
+    while (plutovg_path_iterator_has_next(&it)) {
+        switch (plutovg_path_iterator_next(&it, pts)) {
+        case PLUTOVG_PATH_COMMAND_MOVE_TO:
+            end(false);
+            start = cur = pts[0], sub = len = 0, open = true, n++;
+            break;
+        case PLUTOVG_PATH_COMMAND_LINE_TO: to(pts[0]); break;
+        case PLUTOVG_PATH_COMMAND_CUBIC_TO: to(pts[2]); break;   // (under a pixel: its chord)
+        case PLUTOVG_PATH_COMMAND_CLOSE:
+            to(start);
+            end(true);
+            break;
+        }
+    }
+    end(false);
+    *area = a * scale * scale, *perimeter = per * scale, *subpaths = n;
+}
+
 int nitroosm_render(nitroosm *osm, int page, uint8_t *bgra, int w, int h, size_t pitch, double scale, double x0, double y0,
                     int (*cancelled)(void *ctx), void *ctx) {
     if (!osm || page != 0 || !nd::renderArgs(w, h, pitch, scale)) return -1;
@@ -2891,29 +2961,52 @@ int nitroosm_render(nitroosm *osm, int page, uint8_t *bgra, int w, int h, size_t
     plutovg_canvas_set_line_join(c, PLUTOVG_LINE_JOIN_ROUND);
     plutovg_canvas_set_fill_rule(c, PLUTOVG_FILL_RULE_EVEN_ODD);
     size_t n = 0;
+    bool square = false;
     for (const Item &it : osm->items) {
         if ((++n & 255) == 0 && cancelled && cancelled(ctx)) return 1;
         if (!nd::touches(view, it.box.x0, it.box.y0, it.box.x1, it.box.y1)) continue;
+        const bool stroked = it.stroke >> 24;
+        float alpha = it.alpha, period = 0, on = 0;
+        int dashes = stroked ? (int)it.dash.size() : 0;
+        for (int k = 0; k < dashes; k++) period += it.dash[k], on += k & 1 ? 0 : it.dash[k];
+        if (dashes && period * scale < 2) {   // (dashes under two pixels: a lighter solid line, not millions of dashes)
+            alpha *= period > 0 ? on / period : 1;
+            dashes = 0;
+        }
+        if (it.fade) alpha *= std::max(0.3f, std::min(1.f, it.width * (float)scale));
+        if (stroked && std::max(it.box.x1 - it.box.x0, it.box.y1 - it.box.y0) * scale < 1) {   // (under a pixel: spread)
+            const float m = it.width / 2, d = std::max(it.width * (float)scale, 1.f);   // (the box has m around the path)
+            const float gx0 = (float)((it.box.x0 + m - x0) * scale), gy0 = (float)((it.box.y0 + m - y0) * scale);
+            const float gx1 = std::max(gx0 + 1e-3f, (float)((it.box.x1 - m - x0) * scale)), gy1 = std::max(gy0 + 1e-3f, (float)((it.box.y1 - m - y0) * scale));
+            double area, perimeter;
+            int subpaths;
+            widening(it.path.get(), scale, &area, &perimeter, &subpaths);
+            if (it.fill >> 24) spread(bgra, w, h, pitch, gx0, gy0, gx1, gy1, (float)area, it.fill, it.alpha);
+            spread(bgra, w, h, pitch, gx0 - d / 2, gy0 - d / 2, gx1 + d / 2, gy1 + d / 2,
+                   (float)(area + perimeter * d / 2 + subpaths * M_PI * d * d / 4), it.stroke, alpha);
+            continue;
+        }
         if (it.fill >> 24) {
             nd::setRgba(c, it.fill, it.alpha);
             plutovg_canvas_fill_path(c, it.path.get());
         }
-        if (it.stroke >> 24) {
+        if (stroked) {
             if (!it.dash.empty() && !nd::within(view, it.box.x0, it.box.y0, it.box.x1, it.box.y1, scale)) continue;
-            float alpha = it.alpha, period = 0, on = 0;
-            int dashes = (int)it.dash.size();
-            for (int k = 0; k < dashes; k++) period += it.dash[k], on += k & 1 ? 0 : it.dash[k];
-            if (dashes && period * scale < 2) {   // (dashes under two pixels: a lighter solid line, not millions of dashes)
-                alpha *= period > 0 ? on / period : 1;
-                dashes = 0;
+            // (2 pixels wide at most: its caps square and its corners bevelled, as nitropdf draws such a stroke - a quarter
+            // of the time, the round ones' arcs cannot be seen)
+            if (square != it.width * scale <= 2) {
+                square = !square;
+                plutovg_canvas_set_line_cap(c, square ? PLUTOVG_LINE_CAP_SQUARE : PLUTOVG_LINE_CAP_ROUND);
+                plutovg_canvas_set_line_join(c, square ? PLUTOVG_LINE_JOIN_BEVEL : PLUTOVG_LINE_JOIN_ROUND);
             }
-            if (it.fade) alpha *= std::max(0.3f, std::min(1.f, it.width * (float)scale));
             nd::setRgba(c, it.stroke, alpha);
             plutovg_canvas_set_line_width(c, std::max(it.width, (float)(1 / scale)));   // (a pixel at least)
             plutovg_canvas_set_dash(c, 0, dashes ? it.dash.data() : nullptr, dashes);
             plutovg_canvas_stroke_path(c, it.path.get());
         }
     }
+    plutovg_canvas_set_line_cap(c, PLUTOVG_LINE_CAP_ROUND);
+    plutovg_canvas_set_line_join(c, PLUTOVG_LINE_JOIN_ROUND);
     // the names: over everything, a white halo under the letters (kHaloMinPx); left out while too small to read
     // (kLabelMinPx)
     plutovg_canvas_set_fill_rule(c, PLUTOVG_FILL_RULE_NON_ZERO);
