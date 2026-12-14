@@ -1112,21 +1112,81 @@ double mercY(double lat) {
     return kR * std::log(std::tan(M_PI / 4 + lat * M_PI / 360));
 }
 
-// The page: Web Mercator metres of its top left (north west) corner, and k, the cosine of the latitude of its
-// Mercator middle: Mercator metres times k are metres on the ground there.
+// The page: metres on the ground, x east and y south of its top left (north west) corner.
+// A page of few degrees has a straight scale (flat): a degree of latitude is as many metres all over it, a degree of
+// longitude as many as at its middle latitude - north-south distances are true, east-west ones at its middle; towards
+// its top and bottom what is drawn is a little wider or narrower than on the ground, by kFlatMax at most.
+// A page of more degrees is Web Mercator, as OpenStreetMap's own map (shapes true everywhere, sizes growing towards
+// the pole): the Mercator metres of its corner, and k, the cosine of the latitude of its Mercator middle - Mercator
+// metres times k are metres on the ground there. A place's y on it comes from cubic pieces over the page's
+// latitudes (piecesOf) in place of a tangent and a logarithm a place.
+constexpr double kFlatMax = 0.06;
+constexpr int kPieces = 256;
 struct Frame {
     double mx0 = 0, my0 = 0, k = 1;
     double cut = 1e9;   // (a map across the antimeridian: the longitudes east of this are a turn less - antimeridianCut)
+    bool flat = false;
+    double lat1 = 0, lon0 = 0;   // (flat: the corner, degrees)
+    double ys = 0, xs = 0;       // (flat: metres a degree of latitude, a degree of longitude)
+    int pieces = 0;               // (Mercator: kPieces, or 0 - no pieces, every y the exact one)
+    double plat0 = 0, pinv = 0;   // (a latitude of 1e-7 degrees is (lat - plat0) * pinv pieces in)
+    double pc[kPieces][4];        // (a piece's y: a cubic of how far in it the latitude is, 0..1)
 };
-Pt project(double lat, double lon, const Frame &f) { return {(mercX(lon > f.cut ? lon - 360 : lon) - f.mx0) * f.k, (f.my0 - mercY(lat)) * f.k}; }
-Pt project(const LatLon &p, const Frame &f) { return project(p.latDeg(), p.lonDeg(), f); }
+Pt project(double lat, double lon, const Frame &f) {
+    if (lon > f.cut) lon -= 360;
+    if (f.flat) return {(lon - f.lon0) * f.xs, (f.lat1 - lat) * f.ys};
+    return {(mercX(lon) - f.mx0) * f.k, (f.my0 - mercY(lat)) * f.k};
+}
+// (a place's whole numbers: on a flat page a subtraction and a multiplication each, on a Mercator page its y from
+// the latitude's piece - the exact one where the pieces do not reach, or there are none)
+Pt project(const LatLon &p, const Frame &f) {
+    const double lon = p.lon > f.cut * 1e7 ? p.lon - 3.6e9 : p.lon;
+    if (f.flat) return {(lon - f.lon0 * 1e7) * (f.xs * 1e-7), (f.lat1 * 1e7 - p.lat) * (f.ys * 1e-7)};
+    const double t = (p.lat - f.plat0) * f.pinv;
+    if (!(t >= 0 && t < f.pieces)) return project(p.latDeg(), p.lonDeg(), f);
+    const int i = (int)t;
+    const double u = t - i, *c = f.pc[i];
+    return {(lon * (kR * M_PI / 180 * 1e-7) - f.mx0) * f.k, ((c[3] * u + c[2]) * u + c[1]) * u + c[0]};
+}
+// A Mercator page's cubic pieces, over its latitudes and a little beyond: each goes through the exact y and its
+// slope at its two ends, so they meet without a step or a bend. They are kept only if they stay within kPieceTol
+// page heights of the exact y between their ends too (a page up to the pole may not).
+constexpr double kPieceTol = 4e-8;   // (1/200 pixel of a 4096 pixel page 32 times enlarged)
+void piecesOf(Frame &f, double minlat, double maxlat, double h) {
+    const double pad = (maxlat - minlat) * 0.05, lo = std::max(-kMaxLat, minlat - pad), hi = std::min(kMaxLat, maxlat + pad);
+    if (!(hi > lo)) return;
+    const double step = (hi - lo) / kPieces;
+    auto y = [&](double lat) { return (f.my0 - mercY(lat)) * f.k; };
+    auto slope = [&](double lat) { return -f.k * kR * (M_PI / 180) / std::cos(lat * M_PI / 180) * step; };   // (y a piece)
+    double worst = 0;
+    for (int i = 0; i < kPieces; i++) {
+        const double a = lo + step * i, ya = y(a), yb = y(a + step), da = slope(a), db = slope(a + step);
+        double *c = f.pc[i];
+        c[0] = ya, c[1] = da, c[2] = 3 * (yb - ya) - 2 * da - db, c[3] = 2 * (ya - yb) + da + db;
+        for (double u : {0.25, 0.5, 0.75}) worst = std::max(worst, fabs(((c[3] * u + c[2]) * u + c[1]) * u + c[0] - y(a + step * u)));
+    }
+    if (!(worst <= h * kPieceTol)) return;
+    f.pieces = kPieces, f.plat0 = lo * 1e7, f.pinv = 1 / (step * 1e7);
+}
 Frame frameOf(double minlat, double minlon, double maxlat, double maxlon, double *w, double *h) {
     Frame f;
+    // (how much wider than true the edge farther from the equator would be drawn on a flat page)
+    const double mid = (minlat + maxlat) / 2, far = std::max(fabs(minlat), fabs(maxlat));
+    const double c = std::cos(mid * M_PI / 180);
+    if (far < kMaxLat && c / std::cos(far * M_PI / 180) - 1 <= kFlatMax) {
+        f.flat = true, f.k = c;
+        f.lat1 = maxlat, f.lon0 = minlon;
+        f.ys = kR * M_PI / 180, f.xs = f.ys * c;
+        *w = (maxlon - minlon) * f.xs;
+        *h = (maxlat - minlat) * f.ys;
+        return f;
+    }
     double y0 = mercY(minlat), y1 = mercY(maxlat), yc = (y0 + y1) / 2;
     f.k = std::cos(2 * std::atan(std::exp(yc / kR)) - M_PI / 2);
     f.mx0 = mercX(minlon), f.my0 = y1;
     *w = (mercX(maxlon) - f.mx0) * f.k;
     *h = (y1 - y0) * f.k;
+    piecesOf(f, minlat, maxlat, *h);
     return f;
 }
 
