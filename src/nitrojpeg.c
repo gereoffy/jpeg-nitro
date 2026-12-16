@@ -1153,7 +1153,6 @@ static int nj_decode(const uint8_t *data, size_t len, const Output *o, int nthre
                 int diff = s ? extend((unsigned)((wv << l) >> (64 - s)), s) : 0;
                 pos += l + s;
                 uint64_t dcend = pos;
-                int32_t dummy[NJ_MAXC] = {0};
                 // skip AC of this block by skipping a one-block "MCU"
                 {
                     const HuffTable *at = &j->ac[j->cac[c]];
@@ -1171,7 +1170,6 @@ static int nj_decode(const uint8_t *data, size_t len, const Output *o, int nthre
                         }
                     }
                 }
-                (void)dummy;
                 if (j->bfirst[bl]) {
                     int nd = diff + rows[d0].dc[c];
                     int ns = 0;
