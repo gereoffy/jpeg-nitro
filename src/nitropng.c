@@ -72,7 +72,6 @@ int np_read_info(const uint8_t *d, size_t len, np_info *fi) {
         uint32_t pos = (uint32_t)(c.data - d);
         if (!memcmp(c.type, "IDAT", 4)) image = 1;
         if (!memcmp(c.type, "eXIf", 4)) fi->orientation = tiff_orientation(c.data, c.n);
-        if (!image && !memcmp(c.type, "iCCP", 4)) fi->has_icc = 1;
         if (!image && !memcmp(c.type, "PLTE", 4)) { fi->plte_pos = pos; fi->plte_n = c.n / 3; }
         if (!image && !memcmp(c.type, "tRNS", 4)) { fi->trns_pos = pos; fi->trns_n = c.n; }
     }
