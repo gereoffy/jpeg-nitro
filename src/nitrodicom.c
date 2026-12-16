@@ -442,6 +442,11 @@ static inline int host_be(void) {
     return !*(const uint8_t *)&one;
 }
 
+// h rows of w bytes, pitch bytes apart, moved together (a codec's plane is wider than the picture).
+static void rows_together(uint8_t *b, size_t w, size_t pitch, int h) {
+    for (int y = 1; y < h; y++) memmove(b + (size_t)y * w, b + (size_t)y * pitch, w);
+}
+
 // A codec's output as the frame: n samples of 16 bits in this machine's byte order, pixel by pixel (own: to free, or
 // NULL).
 static void frame16(Frame *f, const uint16_t *p, size_t n, uint16_t *own) {
@@ -626,7 +631,7 @@ static int frame_get(const uint8_t *d, size_t n, const ndcm_info *in, int frame,
             size_t pw = (size_t)fi.plane_w[0], pitches[4] = {pw * 2, 0, 0, 0};
             uint16_t *buf = malloc(pw * (size_t)fi.plane_h[0] * 2 + 64), *planes[4] = {buf, NULL, NULL, NULL};
             if (buf && !nj_decode_planes16(s, sl, &fi, planes, pitches, nthreads, NULL)) {
-                for (int y = 1; y < in->height; y++) memmove(buf + (size_t)y * in->width, buf + (size_t)y * pw, (size_t)in->width * 2);
+                rows_together((uint8_t *)buf, (size_t)in->width * 2, pw * 2, in->height);
                 frame16(f, buf, px, buf);
                 if (12 < f->stored + f->shift) f->stored = 12, f->shift = 0;   // (fewer bits than the data set says)
                 buf = NULL;
@@ -641,7 +646,7 @@ static int frame_get(const uint8_t *d, size_t n, const ndcm_info *in, int frame,
             nj_stats st;
             if (buf && !nj_decode_planes(s, sl, &fi, planes, pitches, nthreads, &st)) {
                 if (fi.ncomp == 1) {   // the rows moved together: samples of 8 bits
-                    for (int y = 1; y < in->height; y++) memmove(buf + (size_t)y * in->width, buf + (size_t)y * fi.plane_w[0], (size_t)in->width);
+                    rows_together(buf, (size_t)in->width, pitches[0], in->height);
                     f->p = f->own = buf;
                     f->len = px;
                     f->bytes = 1;
