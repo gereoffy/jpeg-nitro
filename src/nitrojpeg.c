@@ -2061,25 +2061,24 @@ typedef struct {
     pthread_cond_t cv;
 } Prog;
 
-// All scans and the tables in between. Fails on anything unusual (the caller falls back).
+// All scans and the tables in between, walked as the headers are (jpeg_markers.h: garbage between the segments
+// skipped; the walk ends at EOI, the end of the data or a damaged segment length, and the scans before it are
+// decoded). Fails on what this decoder cannot do (new quantisation tables or frame, scans it does not take): the
+// caller falls back.
 static int prog_layout(Prog *P) {
     const Jpeg *j = P->j;
     const nj_info *fi = &j->info;
     const uint8_t *d = P->data;
-    size_t len = P->len, pos = j->sos_pos;
+    size_t len = P->len;
     const HuffTable *dc[4], *ac[4];
     for (int i = 0; i < 4; i++) { dc[i] = j->dc[i].present ? &j->dc[i] : NULL; ac[i] = j->ac[i].present ? &j->ac[i] : NULL; }
     int ri = fi->restart_interval;
+    JpegWalk w = {d, len, j->sos_pos};
     for (;;) {
-        while (pos < len && d[pos] == 0xFF) pos++;
-        if (pos + 2 >= len) break;      // no EOI
-        unsigned m = d[pos++];
-        if (m == 0xD9) break;
-        if (m >= 0xD0 && m <= 0xD7) continue;
-        unsigned L = be16(d + pos);
-        if (L < 2 || pos + L > len) return -1;
-        const uint8_t *seg = d + pos + 2;
-        size_t sl = L - 2;
+        const uint8_t *seg;
+        size_t sl;
+        unsigned m = jw_next(&w, &seg, &sl, NULL);
+        if (!m) break;
         if (m == 0xC4) {                // DHT
             size_t q = 0;
             while (q + 17 <= sl) {
@@ -2129,22 +2128,19 @@ static int prog_layout(Prog *P) {
                 int refine = (s->Ss && s->Ah) || (e->Ss && e->Ah);
                 if (share && (refine || (e->Ss <= s->Se && s->Ss <= e->Se))) s->deps |= 1ULL << t;
             }
-            // the entropy-coded data: up to the first marker other than RST (scan_chunk on all the rest)
-            ScanChunk c = {.a = pos + L, .b = len};
-            scan_chunk(d, len, pos + L, &c);
+            // the entropy-coded data (after the segment): up to the first marker other than RST (scan_chunk on all
+            // the rest); the walk goes on from there
+            ScanChunk c = {.a = w.pos, .b = len};
+            scan_chunk(d, len, w.pos, &c);
 #ifdef NJ_REFERENCE
             free(c.rst);
 #endif
-            size_t end = c.end == SIZE_MAX ? len : c.end;
-            s->raw0 = pos + L;
-            s->raw1 = end;
+            s->raw0 = w.pos;
+            s->raw1 = w.pos = c.end == SIZE_MAX ? len : c.end;
             P->nscan++;
-            pos = end;
-            continue;
         } else if (m == 0xDB || (m >= 0xC0 && m <= 0xCF)) {
             return -1;                  // new quantisation tables or frame: not here
         }
-        pos += L;
     }
     // Files without the last scans (low-quality previews) are decoded as they are: libjpeg
     // would smooth those blocks (an estimate of the missing low AC coefficients from the
