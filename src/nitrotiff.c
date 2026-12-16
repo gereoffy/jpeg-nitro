@@ -27,10 +27,9 @@ static uint32_t get(const Tiff *t, uint32_t ifd, unsigned want, uint32_t def) { 
 
 int nt_read_info(const uint8_t *data, size_t len, nt_info *in, int page) {
     memset(in, 0, sizeof *in);
-    if (len < 16 || !(data[0] == data[1] && (data[0] == 'I' || data[0] == 'M'))) return -1;
-    Tiff t = {data, len, data[0] == 'I'};
-    if (t16(&t, 2) != 42) return -1;
-    uint32_t ifd = t32(&t, 4);
+    Tiff t;
+    uint32_t ifd;
+    if (len < 16 || tiff_open(data, len, &t, &ifd)) return -1;
     if (!ifd || ifd + 2 > len || tag(&t, ifd, 50706).found) return -1;   // (a DNG: nitrodng's)
     // the pages: the directories of the chain that are not a reduced-resolution image (a preview); the last one
     // when there are fewer. A chain that comes back to a directory or runs out of the file ends there.

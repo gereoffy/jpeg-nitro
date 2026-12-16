@@ -490,11 +490,9 @@ int nj_find_embedded(const uint8_t *data, size_t len, size_t *offset, size_t *si
         *orientation = orient >= 1 && orient <= 8 ? (int)orient : 1;
         return 0;
     }
-    if (len < 16 || !(data[0] == data[1] && (data[0] == 'I' || data[0] == 'M'))) return -1;
-    Tiff t = {data, len, data[0] == 'I'};
-    if (t16(&t, 2) != 42) return -1;
-    uint32_t ifd0 = t32(&t, 4);
-    uint32_t off = 0, cnt = 0;
+    Tiff t;
+    uint32_t ifd0, off = 0, cnt = 0;
+    if (len < 16 || tiff_open(data, len, &t, &ifd0)) return -1;
     if (data[8] == 'C' && data[9] == 'R') {
         // Canon CR2: the JPEG is IFD0's strip (StripOffsets / StripByteCounts)
         off = tiff_tag(&t, ifd0, 0x111, NULL, NULL);

@@ -32,6 +32,16 @@ typedef struct {
 
 static const int tiff_type_size[14] = {0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8, 4};   // (13: IFD, an offset)
 
+// The header of a TIFF file or Exif block: the byte order ("II" / "MM") and 42; *ifd0 the first directory's offset.
+// -1 if it is not one.
+static inline int tiff_open(const uint8_t *d, size_t n, Tiff *t, uint32_t *ifd0) {
+    if (n < 8 || d[0] != d[1] || (d[0] != 'I' && d[0] != 'M')) return -1;
+    *t = (Tiff){d, n, d[0] == 'I'};
+    if (t16(t, 2) != 42) return -1;
+    *ifd0 = t32(t, 4);
+    return 0;
+}
+
 // The entry of tag `want` in the directory at ifd, anywhere in the data (also at 0: a directory on its own, as
 // nt_dir_size gets it): found = 0 if it is not there, has an unknown type, an absurd count, or its values lie
 // beyond the data.
@@ -116,9 +126,9 @@ static inline int tiff_orientation(const uint8_t *p, size_t n) {
         p += 6;
         n -= 6;
     }
-    if (n < 8 || p[0] != p[1] || (p[0] != 'I' && p[0] != 'M')) return 1;
-    Tiff t = {p, n, p[0] == 'I'};
-    if (t16(&t, 2) != 42) return 1;
-    uint32_t o = tiff_u32(&t, tag(&t, t32(&t, 4), 0x112), 0);
+    Tiff t;
+    uint32_t ifd0;
+    if (tiff_open(p, n, &t, &ifd0)) return 1;
+    uint32_t o = tiff_u32(&t, tag(&t, ifd0, 0x112), 0);
     return o >= 1 && o <= 8 ? (int)o : 1;
 }

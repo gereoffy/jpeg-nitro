@@ -212,11 +212,10 @@ static uint8_t *sony_sr2(const Tiff *t, uint32_t ifd0, size_t *n, uint32_t *ifd)
 // (32767, a byte per sample and the tone curve tag 0x7010), the uncompressed of the newer cameras (1, two bytes,
 // little-endian) and of the older ones (32767, 12 bits packed: the A900's). Not the A100 - A350's ARW 1 (32767,
 // Huffman-coded) or the lossless ones (JPEG tiles).
-static int arw_info(const uint8_t *data, size_t len, ndng_info *in) {
-    Tiff t = {data, len, data[0] == 'I'};
-    uint32_t ifd0 = t32(&t, 4), sub = tiff_u32(&t, tag(&t, ifd0, 0x14A), 0);
+static int arw_info(Tiff t, uint32_t ifd0, ndng_info *in) {
+    uint32_t sub = tiff_u32(&t, tag(&t, ifd0, 0x14A), 0);
     Entry make = tag(&t, ifd0, 0x10F), so = tag(&t, sub, 0x111), sc = tag(&t, sub, 0x117), knee = tag(&t, sub, 0x7010);
-    if (!make.found || make.count < 4 || memcmp(data + make.pos, "SONY", 4) || !sub) return -1;
+    if (!make.found || make.count < 4 || memcmp(t.d + make.pos, "SONY", 4) || !sub) return -1;
     #define V(TAG) ival(&t, tag(&t, sub, TAG), 0)
     in->raw_w = V(0x100);
     in->raw_h = V(0x101);
@@ -276,11 +275,10 @@ static int arw_info(const uint8_t *data, size_t len, ndng_info *in) {
 int ndng_read_info(const uint8_t *data, size_t len, ndng_info *info) {
     memset(info, 0, sizeof *info);
     if (len >= 16 && !memcmp(data, "IIU\0", 4)) return rw2_info(data, len, info);
-    if (len < 16 || !(data[0] == data[1] && (data[0] == 'I' || data[0] == 'M'))) return -1;
-    Tiff t = {data, len, data[0] == 'I'};
-    if (t16(&t, 2) != 42) return -1;
-    uint32_t ifd0 = t32(&t, 4);
-    if (!tag(&t, ifd0, 0xC612).found) return arw_info(data, len, info);   // DNGVersion: a DNG (else a Sony ARW?)
+    Tiff t;
+    uint32_t ifd0;
+    if (len < 16 || tiff_open(data, len, &t, &ifd0)) return -1;
+    if (!tag(&t, ifd0, 0xC612).found) return arw_info(t, ifd0, info);   // DNGVersion: a DNG (else a Sony ARW?)
     // the raw image: the directory (IFD0 or a SubIFD) with NewSubfileType 0
     uint32_t raw = 0;
     if (!tag(&t, ifd0, 0xFE).found || tiff_val(&t, tag(&t, ifd0, 0xFE), 0) == 0) raw = ifd0;
