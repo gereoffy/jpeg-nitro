@@ -1368,8 +1368,7 @@ static int component_wavelet(Jpx *j, Component *tc, const Coding *co, int parall
             }
             jfree(j, line);
         };
-        if (rowGroups > 1) nitro_parallel((size_t)rowGroups, rows);
-        else rows(0);
+        nitro_parallel((size_t)rowGroups, rows);
         if (error) break;
         int strips = cdiv(w, COLUMN_BATCH), colGroups = parallel && (size_t)w * h >= (32u << 10) ? imin(strips, 16) : 1;   // (each its column buffer: within the memory limit)
         nitro_body cols = ^(size_t g) {
@@ -1382,8 +1381,7 @@ static int component_wavelet(Jpx *j, Component *tc, const Coding *co, int parall
             else inverse_columns_f((float *)plane + x0, stride, x1 - x0, h, ry0, lh, tmp);
             jfree(j, tmp);
         };
-        if (colGroups > 1) nitro_parallel((size_t)colGroups, cols);
-        else cols(0);
+        nitro_parallel((size_t)colGroups, cols);
     }
     return error ? -1 : 0;
 }
@@ -1501,8 +1499,7 @@ static int tile_decode(Jpx *j, Tile *t) {
                 }
             }
         };
-        if (groups > 1) nitro_parallel((size_t)groups, pass);
-        else pass(0);
+        nitro_parallel((size_t)groups, pass);
         return error ? -1 : 0;
     }
     // The component transform and the output, row by row (in groups at once with parallel: on one
@@ -1524,8 +1521,7 @@ static int tile_decode(Jpx *j, Tile *t) {
                 }
             }
         };
-        if (groups > 1) nitro_parallel((size_t)groups, mct);
-        else mct(0);
+        nitro_parallel((size_t)groups, mct);
     }
     int w = j->oxs - j->ox0, oh = j->oys - j->oy0, nc = j->nc;
     uint16_t *output = j->output;
@@ -1568,8 +1564,7 @@ static int tile_decode(Jpx *j, Tile *t) {
                 }
             }
         };
-        if (groups > 1) nitro_parallel((size_t)groups, out);
-        else out(0);
+        nitro_parallel((size_t)groups, out);
         if (error) return -1;
     }
     return 0;
@@ -1951,8 +1946,7 @@ int njpx_bgra(const njpx_image *im, uint8_t *bgra, size_t pitch) {
             }
         }
     };
-    if (groups > 1) nitro_parallel((size_t)groups, rows);
-    else rows(0);
+    nitro_parallel((size_t)groups, rows);
     for (int c = 0; c < 4; c++) free(lut[c]);
     return 0;
 }
