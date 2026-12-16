@@ -1484,6 +1484,13 @@ static int wait_row(Rows *w, int row, int need) {   // until row has finished ne
     return 0;
 }
 
+// One CTB of the slice: its SAO parameters and its coding quadtree.
+static int decode_ctb(Dec *d, int rx, int ry) {
+    if (d->sao_luma || d->sao_chroma) parse_sao(d, rx, ry);
+    if (!d->pps->cu_qp_delta_enabled) d->qp_y = d->slice_qp;
+    return coding_quadtree(d, rx << d->log2_ctb, ry << d->log2_ctb, d->log2_ctb, 0);
+}
+
 static int decode_row(Rows *w, Dec *l, int ry) {
     Dec *d = w->d;
     Cabac *c = &l->cabac;
@@ -1499,9 +1506,7 @@ static int decode_row(Rows *w, Dec *l, int ry) {
     l->is_cu_qp_delta_coded = 0;
     for (int rx = 0; rx < d->ctb_w; rx++) {
         if (ry > 0 && wait_row(w, ry - 1, MIN(rx + 2, d->ctb_w))) return -1;
-        if (l->sao_luma || l->sao_chroma) parse_sao(l, rx, ry);
-        if (!l->pps->cu_qp_delta_enabled) l->qp_y = d->slice_qp;
-        if (coding_quadtree(l, rx << d->log2_ctb, ry << d->log2_ctb, d->log2_ctb, 0)) return -1;
+        if (decode_ctb(l, rx, ry)) return -1;
         if (rx == 1) memcpy(w->states[ry], c->state, NUM_CTX);
         atomic_store_explicit(&w->progress[ry], rx + 1, memory_order_release);
         int end = cabac_terminate(c);   // end_of_slice_segment_flag: only after the last CTB
@@ -1702,10 +1707,7 @@ static int decode_slice(Dec *d, const Sps *sps_table, const Pps *pps_table, cons
             d->qp_prev_cu = d->slice_qp;
         }
         d->slice_addr[ctb] = addr;
-        int x0 = rx << d->log2_ctb, y0 = ry << d->log2_ctb;
-        if (d->sao_luma || d->sao_chroma) parse_sao(d, rx, ry);
-        if (!d->pps->cu_qp_delta_enabled) d->qp_y = d->slice_qp;
-        if (coding_quadtree(d, x0, y0, d->log2_ctb, 0)) goto out;
+        if (decode_ctb(d, rx, ry)) goto out;
         if (pps->entropy_coding_sync && rx == 1) {
             memcpy(wpp_state, c->state, NUM_CTX);
             have_wpp_state = 1;
