@@ -52,6 +52,15 @@ static inline void bm_compose(Bm *page, const Bm *r, int x0, int y0, int op) {
     }
 }
 
+// The bitmap from rows of packed bits (bm_pack's layout, a set bit a 1), as many as it has.
+static inline void bm_unpack(Bm *b, const uint8_t *src, size_t prow) {
+    for (int y = 0; y < b->h; y++) {
+        uint8_t *r = bm_row(b, y);
+        const uint8_t *s = src + (size_t)y * prow;
+        for (int x = 0; x < b->w; x++) r[x] = s[x >> 3] >> (7 - (x & 7)) & 1;
+    }
+}
+
 // The bitmap as rows of packed bits, the first pixel a byte's high bit, prow bytes a row (at least
 // (w + 7) / 8): a pixel's bit is 1 where it equals one (1: the black ones set, 0: the white ones).
 static inline void bm_pack(const Bm *b, uint8_t *dst, size_t prow, int one) {

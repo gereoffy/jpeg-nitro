@@ -162,11 +162,7 @@ static int generic_mmr(const uint8_t *d, size_t len, Bm *b) {
     uint8_t *bits = calloc(prow * (size_t)b->h, 1);
     if (!bits) return -1;
     nt_ccitt(d, len, -1, b->w, b->h, 1, 0, bits, prow);   // (a damaged row and the rest: white)
-    for (int y = 0; y < b->h; y++) {
-        uint8_t *r = bm_row(b, y);
-        const uint8_t *s = bits + (size_t)y * prow;
-        for (int x = 0; x < b->w; x++) r[x] = s[x >> 3] >> (7 - (x & 7)) & 1;
-    }
+    bm_unpack(b, bits, prow);
     free(bits);
     return 0;
 }

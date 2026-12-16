@@ -868,11 +868,7 @@ static int smmr_decode(const uint8_t *p, size_t n, Bm *b, int pw, int ph, const 
         if (invert && done < nr) memset(bits + (size_t)(y + done) * prow, 0, (size_t)(nr - done) * prow);
         at += len;
     }
-    for (int y = 0; y < h; y++) {
-        uint8_t *r = bm_row(b, y);
-        const uint8_t *s = bits + (size_t)y * prow;
-        for (int x = 0; x < cw; x++) r[x] = s[x >> 3] >> (7 - (x & 7)) & 1;
-    }
+    bm_unpack(b, bits, prow);   // (b: cw x h)
     free(bits);
     return 0;
 }
