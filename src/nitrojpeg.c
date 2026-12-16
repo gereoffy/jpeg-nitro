@@ -256,6 +256,13 @@ typedef struct {
 #endif
 } Jpeg;
 
+// The frame component a scan names by its id (of n): its index, -1 if there is none.
+static int comp_index(const uint8_t id[NJ_MAXC], int n, int want) {
+    for (int c = 0; c < n; c++)
+        if (id[c] == want) return c;
+    return -1;
+}
+
 // zigzag index -> natural (row-major) index; 16 extra entries guard
 // against corrupt run lengths, like libjpeg's jpeg_natural_order.
 static const uint8_t kNatural[80] = {
@@ -411,9 +418,8 @@ static int parse(const uint8_t *d, size_t len, Jpeg *j, int tables, int cs) {
             // MCU block layout (scan order) and table selectors
             int nb = 0;
             for (int i = 0; ok && i < ns; i++) {
-                int cs = seg[1 + 2 * i], c;
-                for (c = 0; c < fi->ncomp && comp_id[c] != cs; c++) {}
-                if (c == fi->ncomp) { ok = 0; break; }
+                int c = comp_index(comp_id, fi->ncomp, seg[1 + 2 * i]);
+                if (c < 0) { ok = 0; break; }
                 j->cdc[c] = seg[2 + 2 * i] >> 4;
                 j->cac[c] = seg[2 + 2 * i] & 15;
                 if (j->cdc[c] > 3 || j->cac[c] > 3) { ok = 0; break; }
@@ -2148,9 +2154,8 @@ static int prog_layout(Prog *P) {
             if (s->Al > 13 || (s->Ah && s->Al != s->Ah - 1)) return -1;
             int nb = 0;
             for (int i = 0; i < ns; i++) {
-                int c;
-                for (c = 0; c < fi->ncomp && j->comp_id[c] != seg[1 + 2 * i]; c++) {}
-                if (c == fi->ncomp) return -1;
+                int c = comp_index(j->comp_id, fi->ncomp, seg[1 + 2 * i]);
+                if (c < 0) return -1;
                 for (int k = 0; k < i; k++) if (s->comp[k] == c) return -1;
                 s->comp[i] = c;
                 s->dct[i] = dc[seg[2 + 2 * i] >> 4 & 3];
