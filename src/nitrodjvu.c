@@ -677,6 +677,13 @@ static const Dict *comp_dict(nitrodjvu *d, int c, int depth, int *again, const S
     return out;
 }
 
+// The top left corner of the rectangle x0 .. x1, y0 .. y1 (x1, y1 past it) of a pw x ph page once the page is turned
+// by t quarter turns clockwise.
+static void turn_corner(int t, int pw, int ph, int x0, int y0, int x1, int y1, int *ox, int *oy) {
+    *ox = t == 1 ? ph - y1 : t == 2 ? pw - x1 : t == 3 ? y0 : x0;
+    *oy = t == 1 ? x0 : t == 2 ? ph - y1 : t == 3 ? pw - x1 : y0;
+}
+
 // a plane of w x h bytes turned by quarter turns clockwise, into a new one (NULL: out of memory); the old one is freed
 static uint8_t *plane_turn(uint8_t *src, int w, int h, int turn) {
     if (!src || !turn) return src;
@@ -735,9 +742,8 @@ static int layer_decode(const nitrodjvu *d, const char *kind, const Page *pg, in
         uint8_t *y = malloc(px), *cb = nc == 3 ? malloc(px) : NULL, *cr = nc == 3 ? malloc(px) : NULL;
         if (y && (nc == 1 || (cb && cr)) && !niw44_planes(iw, y, cb, cr, (size_t)w)) {
             // its corners on the page: the left and the bottom edges are the page's; then turned with it
-            int x0 = 0, y0 = ph - h * r, x1 = w * r, y1 = ph, t = pg->turn;
-            l->ox = t == 1 ? ph - y1 : t == 2 ? pw - x1 : t == 3 ? y0 : x0;
-            l->oy = t == 1 ? x0 : t == 2 ? ph - y1 : t == 3 ? pw - x1 : y0;
+            int t = pg->turn;
+            turn_corner(t, pw, ph, 0, ph - h * r, w * r, ph, &l->ox, &l->oy);
             l->w = t & 1 ? h : w, l->h = t & 1 ? w : h, l->r = r;
             l->y = plane_turn(y, w, h, t), l->cb = plane_turn(cb, w, h, t), l->cr = plane_turn(cr, w, h, t);
             if (!l->y || (nc == 3 && (!l->cb || !l->cr))) layer_free(l), rc = -1;
@@ -819,8 +825,7 @@ static int mask_bits(Page *pg, const Bm *b, uint8_t **entry, int pw, int ph) {
     }
     free(src);
     pg->bits = bits, pg->rowbytes = rb, pg->bw = ow, pg->bh = oh, pg->entry = e;
-    pg->mx = t == 1 ? ph - ch : t == 2 ? pw - cw : 0;
-    pg->my = t == 2 ? ph - ch : t == 3 ? pw - cw : 0;
+    turn_corner(t, pw, ph, 0, 0, cw, ch, &pg->mx, &pg->my);
     pg->bytes += rb * (size_t)oh + (e ? (size_t)ow * (size_t)oh : 0);
     return 0;
 }
