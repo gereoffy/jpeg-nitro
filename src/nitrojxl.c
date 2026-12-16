@@ -4946,8 +4946,13 @@ void njxl_info_free(njxl_info *info) {
     if (info) { free(info->icc); memset(info, 0, sizeof(*info)); }
 }
 
+// The bytes of a pixel in an output format.
+static size_t format_bytes(int format, const Meta *m) {
+    return format == NJXL_RGBA16 ? 8 : format == NJXL_SAMPLES16 ? (m->cspace == CS_GREY ? 2 : 6) : 4;
+}
+
 static void clear_canvas(const Output *o, const Meta *m) {
-    size_t bpp = o->format == NJXL_RGBA16 ? 8 : o->format == NJXL_SAMPLES16 ? (m->cspace == CS_GREY ? 2 : 6) : 4;
+    size_t bpp = format_bytes(o->format, m);
     for (int y = 0; y < o->ch; y++)
         memset(o->pixels + (size_t)y * o->pitch, 0, (size_t)o->cw * bpp);
 }
@@ -4983,7 +4988,7 @@ int njxl_decode(const uint8_t *data, size_t len, unsigned flags, int format, voi
     Meta *m = &im.m;
     Br *br = &im.br;
     if (!e) {   // (a row's bytes in the format: the pitch holds them)
-        size_t row = (size_t)m->width * (format == NJXL_RGBA16 ? 8 : format == NJXL_SAMPLES16 ? (m->cspace == CS_GREY ? 2 : 6) : 4);
+        size_t row = (size_t)m->width * format_bytes(format, m);
         if (pitch < row) e = ERR_INVALID;
     }
     if (!e && format == NJXL_SAMPLES16 && (m->exp_bits || m->bits > 16)) e = ERR_UNSUP;
