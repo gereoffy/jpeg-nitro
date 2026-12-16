@@ -349,7 +349,7 @@ void nitro_view_set_image(NitroView *self, GdkTexture *texture, NitroVector *vec
     drop_detail(self);
     self->source_width = 0.0;
     self->source_height = 0.0;
-    self->orientation = orientation >= 1 && orientation <= 8 ? orientation : 1;
+    self->orientation = nv_orientation(orientation);
 
     if (texture) {
         self->texture = g_object_ref(texture);

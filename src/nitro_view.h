@@ -11,12 +11,15 @@
 #include <stddef.h>
 #include <stdio.h>
 
+// An EXIF orientation as the viewers take it: 1..8, anything else (none, a platform decoder's 0) 1.
+static inline int nv_orientation(int orientation) { return orientation >= 1 && orientation <= 8 ? orientation : 1; }
+
 // An EXIF orientation (1..8) with the image turned by quarter turns clockwise after it (negative: counter-
 // clockwise): the orientation that shows it so. The viewers' keys R / Shift+R turn the image on screen (a
 // photo whose orientation is missing or wrong); nothing is written into the file.
 static inline int nv_orientation_turn(int orientation, int quarter_turns) {
     static const unsigned char clockwise[9] = {6, 6, 7, 8, 5, 2, 3, 4, 1};   // (index 0: as 1)
-    int o = orientation >= 1 && orientation <= 8 ? orientation : 1;
+    int o = nv_orientation(orientation);
     for (int n = quarter_turns & 3; n; n--) o = clockwise[o];
     return o;
 }

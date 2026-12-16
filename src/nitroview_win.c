@@ -710,7 +710,7 @@ static int wic_orientation(IWICBitmapFrameDecode *frame) {
         PropVariantClear(&v);
         IWICMetadataQueryReader_Release(r);
     }
-    return o >= 1 && o <= 8 ? o : 1;
+    return nv_orientation(o);
 }
 
 // Any format Windows has a codec for, as premultiplied BGRA (transparent areas black).

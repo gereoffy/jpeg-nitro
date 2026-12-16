@@ -6,6 +6,7 @@
 #include "../nitro_load.h"      // reading and decoding with our decoders (the library)
 #include "../nitro_convert.h"   // their planes -> RGB (the library too)
 #include "../nitrojpeg.h"    // nj_set_max_workers
+#include "../nitro_view.h"   // nv_orientation (shared by the viewers)
 
 #include <math.h>
 #include <stdlib.h>
@@ -289,7 +290,7 @@ NitroImage *nitro_image_load(GFile *file, GError **error) {
 #if !GTK_CHECK_VERSION(4, 10, 0)
     attach_mips(texture);
 #endif
-    orientation = orientation >= 1 && orientation <= 8 ? orientation : 1;
+    orientation = nv_orientation(orientation);
     int swap = orientation >= 5;   // EXIF 5..8: rotated by 90 degrees
     NitroImage *image = g_new0(NitroImage, 1);
     image->texture = texture;

@@ -213,7 +213,7 @@ static void bgra_done(Decoded *d, id<MTLBuffer> buf, int mode, double t1) {
 static int imageio_orientation(CGImageSourceRef src) {
     NSDictionary *p = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, 0, NULL));
     int o = [p[(id)kCGImagePropertyOrientation] intValue];
-    return o >= 1 && o <= 8 ? o : 1;
+    return nv_orientation(o);
 }
 
 static id srgb_space(void) {
