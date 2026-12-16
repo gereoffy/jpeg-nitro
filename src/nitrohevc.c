@@ -845,7 +845,7 @@ typedef struct {
     uint8_t *plane[3];
     int stride[3];
     // per 4x4 luma block
-    int w4, h4;
+    int w4;
     uint8_t *decoded;          // reconstructed (for the availability of intra reference samples)
     uint8_t *intra_mode;       // IntraPredModeY
     int8_t *qp;                // QpY
@@ -1587,8 +1587,7 @@ static int decode_slice(Dec *d, const Sps *sps_table, const Pps *pps_table, cons
         d->plane[1] = d->plane[0] + (size_t)pw * ph;
         d->plane[2] = d->plane[1] + (size_t)pw * ph / 4;
         d->w4 = pw / 4;
-        d->h4 = ph / 4;
-        size_t n4 = (size_t)d->w4 * d->h4;
+        size_t n4 = (size_t)d->w4 * (ph / 4);
         d->decoded = calloc(n4 * 4, 1);
         d->slice_addr = malloc(sizeof(int) * (size_t)d->ctb_w * d->ctb_h);
         if (!d->decoded || !d->slice_addr) goto out;
