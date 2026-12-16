@@ -84,7 +84,9 @@ int nj_find_embedded(const uint8_t *data, size_t len, size_t *offset, size_t *si
 // Decodes into planar Y/Cb/Cr (no upsampling, no colour conversion: meant
 // for a GPU shader; 4 components: C M Y K or Y Cb Cr K as stored, see adobe).
 // planes[c] (ncomp of them) must hold plane_h[c] rows of pitch[c] bytes,
-// pitch[c] >= plane_w[c]. nthreads <= 0 means all CPUs. Returns 0 on success.
+// pitch[c] >= plane_w[c]. nthreads: 1 on the calling thread, N on at most N threads (a
+// progressive file on at most 4 of them: more can't be kept busy), <= 0 on all CPUs or as
+// many as nj_set_max_workers says. Returns 0 on success.
 int nj_decode_planes(const uint8_t *data, size_t len, const nj_info *info,
                      uint8_t *const planes[4], const size_t pitch[4],
                      int nthreads, nj_stats *stats);
@@ -96,9 +98,9 @@ int nj_decode_planes16(const uint8_t *data, size_t len, const nj_info *info,
                        int nthreads, nj_stats *stats);
 
 
-// Limits the number of worker threads (0 = all logical CPUs; progressive files:
-// 4, more can't be kept busy). The number of work pieces is the 'nthreads'
-// argument of the decode functions (<= 0: 4 x logical CPUs).
+// The number of worker threads of the calls that give no nthreads of their own (<= 0 there).
+// 0 = all logical CPUs (progressive files: 4). The work is cut into many more pieces than
+// threads (4 x logical CPUs for the marker scan), whatever the number of threads is.
 void nj_set_max_workers(int n);
 // Number of parallel tasks for restart-marker files, and bands of the
 // reference engine (0: 2 x pieces).

@@ -621,7 +621,7 @@ static int frame_get(const uint8_t *d, size_t n, const ndcm_info *in, int frame,
             // 12 bits (grey: the extended process of CT, MR, X-ray pictures): 16-bit samples, the rows moved together
             size_t pw = (size_t)fi.plane_w[0], pitches[4] = {pw * 2, 0, 0, 0};
             uint16_t *buf = malloc(pw * (size_t)fi.plane_h[0] * 2 + 64), *planes[4] = {buf, NULL, NULL, NULL};
-            if (buf && !nj_decode_planes16(s, sl, &fi, planes, pitches, nthreads == 1 ? 1 : 0, NULL)) {
+            if (buf && !nj_decode_planes16(s, sl, &fi, planes, pitches, nthreads, NULL)) {
                 for (int y = 1; y < in->height; y++) memmove(buf + (size_t)y * in->width, buf + (size_t)y * pw, (size_t)in->width * 2);
                 f->p = f->own = (uint8_t *)buf;
                 f->len = px * 2;
@@ -639,7 +639,7 @@ static int frame_get(const uint8_t *d, size_t n, const ndcm_info *in, int frame,
             for (int c = 0; c < fi.ncomp; c++) size[c] = (size_t)fi.plane_w[c] * fi.plane_h[c], total += size[c], pitches[c] = (size_t)fi.plane_w[c];
             uint8_t *buf = malloc(total + 64), *planes[4] = {buf, buf + size[0], buf + size[0] + size[1], NULL};
             nj_stats st;
-            if (buf && !nj_decode_planes(s, sl, &fi, planes, pitches, nthreads == 1 ? 1 : 0, &st)) {
+            if (buf && !nj_decode_planes(s, sl, &fi, planes, pitches, nthreads, &st)) {
                 if (fi.ncomp == 1) {   // the rows moved together: samples of 8 bits
                     for (int y = 1; y < in->height; y++) memmove(buf + (size_t)y * in->width, buf + (size_t)y * fi.plane_w[0], (size_t)in->width);
                     f->p = f->own = buf;

@@ -483,7 +483,7 @@ int nv_decode(uint8_t *data, size_t *len, int raw_orientation, int raw_read, con
             nj_stats st;
             if (b) {
                 uint8_t *planes[3] = {b + img->offset[0], b + img->offset[1], b + img->offset[2]};
-                if (!nj_decode_planes(data, n, &fi, planes, img->pitch, 0, &st)) {
+                if (!nj_decode_planes(data, n, &fi, planes, img->pitch, dec->threads, &st)) {
                     img->kind = NV_YUV;
                     img->width = fi.width;
                     img->height = fi.height;

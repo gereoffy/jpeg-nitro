@@ -67,7 +67,14 @@ static int g_sequential = 0;   // experiment: one sequential Huffman pass instea
 void nj_set_sequential_scan(int on) { g_sequential = on; }
 #endif
 
-static __thread int t_workers = 0;   // per-call override (nj_decode_own with nthreads == 1)
+static __thread int t_workers = 0;   // this call's limit: the decode functions' nthreads (0: none given)
+
+// A decode function's nthreads becomes the call's worker limit; returns the number of work pieces for
+// the engines: one on one thread, else 0 (their own: many more than CPUs, whatever the limit is)
+static int call_workers(int nthreads) {
+    t_workers = nthreads > 0 ? nthreads : 0;
+    return nthreads == 1 ? 1 : 0;
+}
 
 static void parallel_for(size_t n, void (^body)(size_t)) {
     int w = t_workers > 0 ? t_workers : g_max_workers > 0 ? g_max_workers : nitro_ncpu();
@@ -2625,10 +2632,10 @@ static int nj_decode_prog(const Jpeg *j, const uint8_t *data, size_t len, const 
     double t1 = nitro_now_ms();
     pthread_mutex_init(&P->mu, NULL);
     pthread_cond_init(&P->cv, NULL);
-    // 4 workers unless set (nj_set_max_workers): the longest scan is about a quarter to a
-    // third of the work, so more can't be kept busy; they only cost (i9 and M1: 7% faster
-    // than all cores, small web images 30%; 24 MP the same from 4 to 16)
-    const int W = t_workers > 0 ? t_workers : g_max_workers > 0 ? g_max_workers : nitro_ncpu() < 4 ? nitro_ncpu() : 4;
+    // 4 workers at most unless nj_set_max_workers says a number: the longest scan is about a
+    // quarter to a third of the work, so more can't be kept busy; they only cost (i9 and M1:
+    // 7% faster than all cores, small web images 30%; 24 MP the same from 4 to 16)
+    const int W = t_workers > 0 ? MIN(t_workers, 4) : g_max_workers > 0 ? g_max_workers : MIN(nitro_ncpu(), 4);
     Prog *const p = P;
     parallel_for((size_t)W, ^(size_t w) { (void)w; prog_worker(p); });
     pthread_cond_destroy(&P->cv);
@@ -2649,14 +2656,19 @@ out:
 int nj_decode_planes(const uint8_t *data, size_t len, const nj_info *info, uint8_t *const planes[4],
                      const size_t pitch[4], int nthreads, nj_stats *stats) {
     Output o = {planes, pitch, NULL, 0, 0};
+    const int pieces = call_workers(nthreads);
+    int rc;
 #ifdef NJ_REFERENCE
-    if (g_engine == 1) return nj_decode(data, len, &o, nthreads, stats);
+    if (g_engine == 1) {
+        rc = nj_decode(data, len, &o, pieces, stats);
+        t_workers = 0;
+        return rc;
+    }
 #endif
     nj_stats dummy;
     if (!stats) stats = &dummy;
     memset(stats, 0, sizeof *stats);
-    t_workers = nthreads == 1 ? 1 : 0;   // nthreads == 1: really single-threaded
-    int rc = nj_decode_own(data, len, &o, nthreads, stats);
+    rc = nj_decode_own(data, len, &o, pieces, stats);
     t_workers = 0;
     return rc;
 }
@@ -2669,8 +2681,7 @@ int nj_decode_planes16(const uint8_t *data, size_t len, const nj_info *info, uin
     nj_stats dummy;
     if (!stats) stats = &dummy;
     memset(stats, 0, sizeof *stats);
-    t_workers = nthreads == 1 ? 1 : 0;
-    int rc = nj_decode_own(data, len, &o, nthreads, stats);
+    int rc = nj_decode_own(data, len, &o, call_workers(nthreads), stats);
     t_workers = 0;
     return rc;
 }
@@ -2679,6 +2690,8 @@ int nj_decode_planes16(const uint8_t *data, size_t len, const nj_info *info, uin
 int nj_decode_bgrx(const uint8_t *data, size_t len, const nj_info *info, uint8_t *dst, size_t pitch,
                    int nthreads, nj_stats *stats) {
     Output o = {NULL, NULL, dst, pitch, 0};
-    return nj_decode(data, len, &o, nthreads, stats);
+    int rc = nj_decode(data, len, &o, call_workers(nthreads), stats);
+    t_workers = 0;
+    return rc;
 }
 #endif
