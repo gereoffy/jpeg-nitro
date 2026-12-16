@@ -25,6 +25,20 @@ static int tag_int(const Tiff *t, uint32_t ifd, unsigned want) {   // a tag's fi
     return ival(t, tag(t, ifd, want), 0);
 }
 
+// A 2x2 Bayer pattern (CFAPattern, 0x828E: four colours, 0 red, 1 green, 2 blue; one red, two greens, one blue)
+// into cfa. -1 if the directory has none.
+static int cfa_read(const Tiff *t, uint32_t ifd, int cfa[4]) {
+    Entry pat = tag(t, ifd, 0x828E);
+    if (!pat.found || pat.count != 4) return -1;
+    int seen[3] = {0};
+    for (int i = 0; i < 4; i++) {
+        cfa[i] = ival(t, pat, (uint32_t)i);
+        if (cfa[i] < 0 || cfa[i] > 2) return -1;
+        seen[cfa[i]]++;
+    }
+    return seen[0] == 1 && seen[1] == 2 && seen[2] == 1 ? 0 : -1;
+}
+
 static int invert3(const double m[9], double r[9]) {
     double det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) +
                  m[2] * (m[3] * m[7] - m[4] * m[6]);
@@ -235,14 +249,7 @@ static int arw_info(Tiff t, uint32_t ifd0, ndng_info *in) {
         return -1;
     in->raw_off = tiff_u32(&t, so, 0);   // (it may lie beyond a header: ndng_decode checks)
     for (int i = 0; i < 4; i++) in->sony_knee[i] = (uint16_t)tiff_u32(&t, knee, (uint32_t)i);
-    Entry pat = tag(&t, sub, 0x828E);
-    int seen[3] = {0};
-    for (int i = 0; i < 4; i++) {
-        in->cfa[i] = pat.count == 4 ? ival(&t, pat, (uint32_t)i) : -1;
-        if (in->cfa[i] < 0 || in->cfa[i] > 2) return -1;
-        seen[in->cfa[i]]++;
-    }
-    if (!in->raw_off || seen[0] != 1 || seen[1] != 2 || seen[2] != 1) return -1;
+    if (!in->raw_off || cfa_read(&t, sub, in->cfa)) return -1;
     // the sensor's columns are fewer than the groups hold: the last ones are copies (24 on an ILCE-6300, 30 on an
     // ILCE-5000), the last group is left out
     in->area[2] = in->crop[3] = in->height = in->raw_h;
@@ -303,15 +310,8 @@ int ndng_read_info(const uint8_t *data, size_t len, ndng_info *info) {
     if (info->compression == 1 && info->bps != 8 && info->bps != 16) return -1;
     if (info->raw_w < 16 || info->raw_h < 16 || info->raw_w > 65535 || info->raw_h > 65535) return -1;
     // 2x2 CFA
-    Entry dim = tag(&t, raw, 0x828D), pat = tag(&t, raw, 0x828E);
-    if (!pat.found || pat.count != 4 || (dim.found && (tiff_val(&t, dim, 0) != 2 || tiff_val(&t, dim, 1) != 2))) return -1;
-    int seen[3] = {0};
-    for (int i = 0; i < 4; i++) {
-        info->cfa[i] = ival(&t, pat, i);
-        if (info->cfa[i] < 0 || info->cfa[i] > 2) return -1;
-        seen[info->cfa[i]]++;
-    }
-    if (seen[0] != 1 || seen[1] != 2 || seen[2] != 1) return -1;   // a Bayer pattern
+    Entry dim = tag(&t, raw, 0x828D);
+    if ((dim.found && (tiff_val(&t, dim, 0) != 2 || tiff_val(&t, dim, 1) != 2)) || cfa_read(&t, raw, info->cfa)) return -1;
     // tiles or strips
     Entry to = tag(&t, raw, 0x144), tc = tag(&t, raw, 0x145);
     if (to.found) {
