@@ -21,6 +21,10 @@ static int ival(const Tiff *t, Entry e, uint32_t k) {   // as an int (absurd val
     return v < -1e9 ? -1000000000 : v > 1e9 ? 1000000000 : (int)v;
 }
 
+static int tag_int(const Tiff *t, uint32_t ifd, unsigned want) {   // a tag's first value as an int (0 if it is not there)
+    return ival(t, tag(t, ifd, want), 0);
+}
+
 static int invert3(const double m[9], double r[9]) {
     double det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) +
                  m[2] * (m[3] * m[7] - m[4] * m[6]);
@@ -104,8 +108,8 @@ static int pana8_check(const Tiff *t, uint32_t ifd, const ndng_info *in) {
         if (v) return -1;
     for (k = 0; !pana_vec(t, ifd, 0x41, 2, k, &v); k++)
         if (v) return -1;
-    if (tag(t, ifd, 0x3B).found && ival(t, tag(t, ifd, 0x3B), 0) != 65535) return -1;
-    int ns = ival(t, tag(t, ifd, 0x42), 0) * ival(t, tag(t, ifd, 0x43), 0);
+    if (tag(t, ifd, 0x3B).found && tag_int(t, ifd, 0x3B) != 65535) return -1;
+    int ns = tag_int(t, ifd, 0x42) * tag_int(t, ifd, 0x43);
     if (ns < 1 || ns > 256 || pana8_table(t, ifd, NULL, NULL)) return -1;
     PanaStrip s[256];
     uint64_t area = 0;
@@ -124,14 +128,13 @@ static int pana8_check(const Tiff *t, uint32_t ifd, const ndng_info *in) {
 static int rw2_info(const uint8_t *data, size_t len, ndng_info *in) {
     Tiff t = {data, len, 1};
     uint32_t ifd0 = t32(&t, 4);
-    #define V(TAG) ival(&t, tag(&t, ifd0, TAG), 0)
     // raw formats 4 - 8 (the others: the preview JPEG, nitrojpeg), at the bits per sample each is known with
-    int fmt = V(0x2D), bps = tag(&t, ifd0, 0x0A).found ? V(0x0A) : 12;
+    int fmt = tag_int(&t, ifd0, 0x2D), bps = tag(&t, ifd0, 0x0A).found ? tag_int(&t, ifd0, 0x0A) : 12;
     if (!tag(&t, ifd0, 0x118).found || (fmt == 4 ? bps != 12 : fmt == 5 || fmt == 6 ? bps != 12 && bps != 14 :
                                         fmt == 7 ? bps != 14 : fmt == 8 ? bps < 8 || bps > 16 : 1))
         return -1;
-    in->raw_w = V(0x02);
-    in->raw_h = V(0x03);
+    in->raw_w = tag_int(&t, ifd0, 0x02);
+    in->raw_h = tag_int(&t, ifd0, 0x03);
     if (in->raw_w < 16 || in->raw_h < 16 || in->raw_w > 65535 || in->raw_h > 65535) return -1;
     int np = fmt == 6 ? (bps == 14 ? 11 : 14) : 128 / bps;   // formats 5 - 7: samples in a packet, rows of whole packets
     if (fmt >= 5 && fmt <= 7 && in->raw_w % np) return -1;
@@ -139,31 +142,31 @@ static int rw2_info(const uint8_t *data, size_t len, ndng_info *in) {
     in->pana_fmt = fmt;
     in->raw_off = tiff_get(&t, ifd0, 0x118, 0);
     if (!in->raw_off || in->raw_off >= len) return -1;
-    in->area[0] = V(0x04);   // the sensor's borders: top, left, bottom, right
-    in->area[1] = V(0x05);
-    in->area[2] = V(0x06);
-    in->area[3] = V(0x07);
+    in->area[0] = tag_int(&t, ifd0, 0x04);   // the sensor's borders: top, left, bottom, right
+    in->area[1] = tag_int(&t, ifd0, 0x05);
+    in->area[2] = tag_int(&t, ifd0, 0x06);
+    in->area[3] = tag_int(&t, ifd0, 0x07);
     int aw = in->area[3] - in->area[1], ah = in->area[2] - in->area[0];
     if (in->area[0] < 0 || in->area[1] < 0 || in->area[2] > in->raw_h || in->area[3] > in->raw_w || aw < 8 || ah < 8) return -1;
     in->crop[2] = in->width = aw;
     in->crop[3] = in->height = ah;
     static const int pat[4][4] = {{0, 1, 1, 2}, {1, 0, 2, 1}, {1, 2, 0, 1}, {2, 1, 1, 0}};   // RGGB, GRBG, GBRG, BGGR
-    int p = V(0x09);
+    int p = tag_int(&t, ifd0, 0x09);
     memcpy(in->cfa, pat[p >= 1 && p <= 4 ? p - 1 : 0], sizeof in->cfa);
     in->compression = 34316;
     in->bps = bps;
     // the black levels of red, green, blue: up to format 4 15 less than the sensor's (as rawspeed reads them)
-    int black[3] = {V(0x1C), V(0x1D), V(0x1E)}, add = fmt <= 4 ? 15 : 0;
+    int black[3] = {tag_int(&t, ifd0, 0x1C), tag_int(&t, ifd0, 0x1D), tag_int(&t, ifd0, 0x1E)}, add = fmt <= 4 ? 15 : 0;
     for (int i = 0; i < 4; i++) in->black[i] = (float)(black[in->cfa[i]] + add);
-    in->white = V(0x0E) > black[1] + add ? (float)V(0x0E) : (float)((1 << bps) - 1);
-    int wb[3] = {V(0x24), V(0x25), V(0x26)};   // the camera's white balance: the colours' gains (red, green, blue)
-    if (!wb[0] || !wb[1] || !wb[2]) wb[0] = V(0x11), wb[1] = 256, wb[2] = V(0x12);   // (older cameras: red, blue / 256)
+    in->white = tag_int(&t, ifd0, 0x0E) > black[1] + add ? (float)tag_int(&t, ifd0, 0x0E) : (float)((1 << bps) - 1);
+    // the camera's white balance: the colours' gains (red, green, blue); older cameras: red, blue / 256
+    int wb[3] = {tag_int(&t, ifd0, 0x24), tag_int(&t, ifd0, 0x25), tag_int(&t, ifd0, 0x26)};
+    if (!wb[0] || !wb[1] || !wb[2]) wb[0] = tag_int(&t, ifd0, 0x11), wb[1] = 256, wb[2] = tag_int(&t, ifd0, 0x12);
     for (int c = 0; c < 3; c++) in->neutral[c] = wb[0] && wb[1] && wb[2] ? (float)wb[1] / (float)wb[c] : 1;
     memcpy(in->cam_xyz, g_pana_xyz, sizeof in->cam_xyz);
     in->exposure = g_pana_exposure;
-    in->orientation = tiff_orient(V(0x112));
+    in->orientation = tiff_orient(tag_int(&t, ifd0, 0x112));
     in->kind = NDNG_RW2;
-    #undef V
     return 0;
 }
 
@@ -215,12 +218,11 @@ static int arw_info(Tiff t, uint32_t ifd0, ndng_info *in) {
     uint32_t sub = tiff_get(&t, ifd0, 0x14A, 0);
     Entry make = tag(&t, ifd0, 0x10F), so = tag(&t, sub, 0x111), sc = tag(&t, sub, 0x117), knee = tag(&t, sub, 0x7010);
     if (!make.found || make.count < 4 || memcmp(t.d + make.pos, "SONY", 4) || !sub) return -1;
-    #define V(TAG) ival(&t, tag(&t, sub, TAG), 0)
-    in->raw_w = V(0x100);
-    in->raw_h = V(0x101);
+    in->raw_w = tag_int(&t, sub, 0x100);
+    in->raw_h = tag_int(&t, sub, 0x101);
     // rows of whole 32-sample groups, one strip
     uint64_t px = (uint64_t)in->raw_w * in->raw_h, bytes = tiff_u32(&t, sc, 0);
-    int comp = V(0x103);
+    int comp = tag_int(&t, sub, 0x103);
     in->sony_fmt = comp == 32767 && bytes == px ? 0 : comp == 1 && bytes == 2 * px ? 1 : comp == 32767 && bytes * 2 == px * 3 ? 2 : -1;
     if (in->sony_fmt < 0 || in->raw_w < 64 || in->raw_h < 16 || in->raw_w > 65535 || in->raw_h > 65535 || in->raw_w % 32 ||
         so.count != 1 || sc.count != 1 || (in->sony_fmt == 0 && knee.count != 4))
@@ -235,7 +237,6 @@ static int arw_info(Tiff t, uint32_t ifd0, ndng_info *in) {
         seen[in->cfa[i]]++;
     }
     if (!in->raw_off || seen[0] != 1 || seen[1] != 2 || seen[2] != 1) return -1;
-    #undef V
     // the sensor's columns are fewer than the groups hold: the last ones are copies (24 on an ILCE-6300, 30 on an
     // ILCE-5000), the last group is left out
     in->area[2] = in->crop[3] = in->height = in->raw_h;
@@ -265,7 +266,7 @@ static int arw_info(Tiff t, uint32_t ifd0, ndng_info *in) {
     for (int c = 0; c < 3; c++) in->neutral[c] = gain[0] > 0 && gain[1] > 0 && gain[2] > 0 ? (float)gain[1] / (float)gain[c] : 1;
     memcpy(in->cam_xyz, g_sony_xyz, sizeof in->cam_xyz);
     in->exposure = g_sony_exposure;
-    in->orientation = tiff_orient(ival(&t, tag(&t, ifd0, 0x112), 0));
+    in->orientation = tiff_orient(tag_int(&t, ifd0, 0x112));
     in->kind = NDNG_ARW;
     return 0;
 }
@@ -286,10 +287,10 @@ int ndng_read_info(const uint8_t *data, size_t len, ndng_info *info) {
         if (s && tiff_val(&t, tag(&t, s, 0xFE), 0) == 0) raw = s;
     }
     if (!raw) return -1;
-    info->raw_w = ival(&t, tag(&t, raw, 0x100), 0);
-    info->raw_h = ival(&t, tag(&t, raw, 0x101), 0);
-    info->compression = ival(&t, tag(&t, raw, 0x103), 0);
-    info->bps = ival(&t, tag(&t, raw, 0x102), 0);
+    info->raw_w = tag_int(&t, raw, 0x100);
+    info->raw_h = tag_int(&t, raw, 0x101);
+    info->compression = tag_int(&t, raw, 0x103);
+    info->bps = tag_int(&t, raw, 0x102);
     if (tiff_val(&t, tag(&t, raw, 0x106), 0) != 32803 || tiff_val(&t, tag(&t, raw, 0x115), 0) > 1) return -1;   // CFA, 1 sample
     if (tag(&t, raw, 0x153).found && tiff_val(&t, tag(&t, raw, 0x153), 0) != 1) return -1;              // unsigned ints
     if (info->compression != 1 && info->compression != 7) return -1;
@@ -308,13 +309,13 @@ int ndng_read_info(const uint8_t *data, size_t len, ndng_info *info) {
     // tiles or strips
     Entry to = tag(&t, raw, 0x144), tc = tag(&t, raw, 0x145);
     if (to.found) {
-        info->tile_w = ival(&t, tag(&t, raw, 0x142), 0);
-        info->tile_h = ival(&t, tag(&t, raw, 0x143), 0);
+        info->tile_w = tag_int(&t, raw, 0x142);
+        info->tile_h = tag_int(&t, raw, 0x143);
     } else {
         to = tag(&t, raw, 0x111);
         tc = tag(&t, raw, 0x117);
         info->tile_w = info->raw_w;
-        info->tile_h = tag(&t, raw, 0x116).found ? ival(&t, tag(&t, raw, 0x116), 0) : info->raw_h;
+        info->tile_h = tag(&t, raw, 0x116).found ? tag_int(&t, raw, 0x116) : info->raw_h;
         if (info->tile_h > info->raw_h || info->tile_h <= 0) info->tile_h = info->raw_h;
     }
     if (!to.found || !tc.found || to.count != tc.count || info->tile_w <= 0 || info->tile_h <= 0) return -1;
@@ -370,7 +371,7 @@ int ndng_read_info(const uint8_t *data, size_t len, ndng_info *info) {
     if (!cm.found || cm.count != 9) return -1;
     for (int i = 0; i < 9; i++) info->cam_xyz[i] = (float)tiff_val(&t, cm, (uint32_t)i);
     info->exposure = (float)tiff_val(&t, tag(&t, ifd0, 0xC62A), 0);
-    info->orientation = tiff_orient(ival(&t, tag(&t, ifd0, 0x112), 0));
+    info->orientation = tiff_orient(tag_int(&t, ifd0, 0x112));
     return 0;
 }
 
@@ -1399,9 +1400,9 @@ static int pana8_decode(const uint8_t *data, size_t len, const ndng_info *in, ui
     Pana8Fast *ft = (Pana8Fast *)(lut + 65536);
     pana8_fast(lut, lbits, ft);
     // the predictions before a strip's first block: red, green (the second one at the top right), blue
-    unsigned init[4] = {(unsigned)ival(&t, tag(&t, ifd0, 0x3C), 0), (unsigned)ival(&t, tag(&t, ifd0, 0x3D), 0),
-                        (unsigned)ival(&t, tag(&t, ifd0, 0x3E), 0), (unsigned)ival(&t, tag(&t, ifd0, 0x3F), 0)};
-    int ns = ival(&t, tag(&t, ifd0, 0x42), 0) * ival(&t, tag(&t, ifd0, 0x43), 0);
+    unsigned init[4] = {(unsigned)tag_int(&t, ifd0, 0x3C), (unsigned)tag_int(&t, ifd0, 0x3D),
+                        (unsigned)tag_int(&t, ifd0, 0x3E), (unsigned)tag_int(&t, ifd0, 0x3F)};
+    int ns = tag_int(&t, ifd0, 0x42) * tag_int(&t, ifd0, 0x43);
     _Atomic int damaged = 0;
     _Atomic int *pd = &damaged;
     Tiff *pt = &t;
@@ -1429,7 +1430,7 @@ static int pana8_decode(const uint8_t *data, size_t len, const ndng_info *in, ui
 static int pana_decode(const uint8_t *data, size_t len, const ndng_info *in, uint16_t *raw, int nthreads, int *pieces) {
     Tiff t = {data, len, 1};
     uint32_t ifd0 = t32(&t, 4);
-    *pieces = in->pana_fmt == 8 ? ival(&t, tag(&t, ifd0, 0x42), 0) * ival(&t, tag(&t, ifd0, 0x43), 0) :
+    *pieces = in->pana_fmt == 8 ? tag_int(&t, ifd0, 0x42) * tag_int(&t, ifd0, 0x43) :
               in->pana_fmt == 4 && in->raw_w % 14 ? 1 : (in->raw_h + PANA_BAND - 1) / PANA_BAND;
     return in->pana_fmt == 4 ? pana4_decode(data, len, in, raw, nthreads) :
            in->pana_fmt == 8 ? pana8_decode(data, len, in, raw, nthreads) : pana_packets(data, len, in, raw, nthreads);
