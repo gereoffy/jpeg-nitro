@@ -121,7 +121,7 @@ typedef struct {
     int max_transform_hierarchy_depth_intra;
     int scaling_list_enabled;
     uint8_t scaling[4][6][64 + 1];   // [sizeId][matrixId][coef in up-right diagonal order], [64]: DC
-    int amp, sao, pcm, log2_min_pcm, log2_max_pcm;
+    int sao, pcm, log2_min_pcm, log2_max_pcm;
     int num_short_term_ref_pic_sets;
     Rps rps[65];   // the short-term reference picture sets (delta POCs, see parse_st_ref_pic_set)
     int long_term_ref_pics_present, num_long_term_ref_pics_sps;
@@ -353,7 +353,7 @@ static int parse_sps(const uint8_t *rbsp, size_t len, Sps *sps_table) {
     s->scaling_list_enabled = (int)bits_u(&b, 1);
     default_scaling(s->scaling);
     if (s->scaling_list_enabled && bits_u(&b, 1) && parse_scaling_list(&b, s->scaling)) return -1;
-    s->amp = (int)bits_u(&b, 1);
+    bits_u(&b, 1);   // amp_enabled_flag
     s->sao = (int)bits_u(&b, 1);
     s->pcm = (int)bits_u(&b, 1);
     if (s->pcm) {
