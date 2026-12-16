@@ -571,7 +571,7 @@ static const uint8_t zc_lut[3][256] = {
     },
 };
 typedef struct {
-    int w, h, stride, orient, causal, raw;
+    int w, h, stride, causal, raw;
     uint16_t *state; uint8_t cx[19]; const uint8_t *zc; uint32_t *mag;
     Mq mq; Bits rb;
 } Coeff;
@@ -1179,7 +1179,7 @@ static int block_decode(Jpx *j, const Block *cb, const Band *b, const Coding *co
     if (!cb->passes) return 0;
     if (co->style & 64) return ht_block(j, cb, b, co, dst, stride, ox, oy);
     Coeff c = {0}; c.w = cb->x1 - cb->x0; c.h = cb->y1 - cb->y0; c.stride = c.w + 2;
-    c.orient = b->orient; c.causal = co->style & 8;
+    c.causal = co->style & 8;
     c.zc = zc_lut[b->orient == 3 ? 2 : b->orient == 1 ? 1 : 0];
     size_t count = (size_t)c.stride * (c.h + 2);
     c.state = jalloc(j, count * sizeof(uint16_t)); c.mag = jalloc(j, count * sizeof(uint32_t));
