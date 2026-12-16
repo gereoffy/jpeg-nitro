@@ -73,6 +73,14 @@ static void descriptor(ndcm_lut *l, const uint8_t *v, uint32_t len, int be) {
     l->bits = (int)rd16(v + 4, be);
 }
 
+// A text value as a string in s (n bytes with its 0): cut to size, its padding (zeros, spaces) trimmed.
+static void text_value(char *s, size_t n, const uint8_t *v, uint32_t len) {
+    size_t k = len < n - 1 ? len : n - 1;
+    memcpy(s, v, k);
+    while (k && (s[k - 1] == 0 || s[k - 1] == ' ')) k--;
+    s[k] = 0;
+}
+
 static void element(Parse *P, int ctx, uint32_t tag, uint32_t vr, size_t val, uint32_t len, int be) {
     ndcm_info *in = P->in;
     const uint8_t *v = P->d + val;
@@ -91,21 +99,15 @@ static void element(Parse *P, int ctx, uint32_t tag, uint32_t vr, size_t val, ui
     }
     if (ctx != C_TOP) return;
     switch (tag) {
-    case 0x00020010: {
-        size_t k = len < sizeof P->ts - 1 ? len : sizeof P->ts - 1;
-        memcpy(P->ts, v, k);
-        while (k && (P->ts[k - 1] == 0 || P->ts[k - 1] == ' ')) k--;
-        P->ts[k] = 0;
+    case 0x00020010:
+        text_value(P->ts, sizeof P->ts, v, len);
         P->ts_known = 1;
         break;
-    }
     case 0x00089205: in->supplemental = len >= 5 && !memcmp(v, "COLOR", 5); break;   // Pixel Presentation
     case 0x00280002: in->spp = us; break;
     case 0x00280004: {
-        char s[20] = {0};
-        size_t k = len < sizeof s - 1 ? len : sizeof s - 1;
-        memcpy(s, v, k);
-        while (k && (s[k - 1] == 0 || s[k - 1] == ' ')) s[--k] = 0;
+        char s[20];
+        text_value(s, sizeof s, v, len);
         in->photometric = !strcmp(s, "MONOCHROME1") ? P_MONO1 : !strncmp(s, "PALETTE", 7) ? P_PALETTE : !strcmp(s, "RGB") ? P_RGB
                         : !strcmp(s, "YBR_FULL") ? P_YBR : !strcmp(s, "YBR_FULL_422") || !strcmp(s, "YBR_PARTIAL_422") ? P_YBR422
                         : !strncmp(s, "YBR_", 4) || !strcmp(s, "XYB") ? P_RGB   // (YBR_RCT / YBR_ICT / YBR_PARTIAL_420, JPEG XL's
