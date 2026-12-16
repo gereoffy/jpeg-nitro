@@ -990,8 +990,6 @@ typedef struct {
     float white[2], prim[3][2];
     float intensity_target;
     float opsin_inv[3][3], opsin_bias[3], quant_bias[3], quant_bias_num;
-    float up2[15], up4[55], up8[210];
-    int custom_up;                 // bits: up2 / up4 / up8 weights given
     uint8_t *icc; size_t icc_len;
 } Meta;
 
@@ -1171,10 +1169,13 @@ static int image_metadata(Br *br, Meta *m) {
             for (int i = 0; i < 3; i++) TRY(br_f16(br, &m->quant_bias[i]));
             TRY(br_f16(br, &m->quant_bias_num));
         }
-        m->custom_up = (int)br_u(br, 3);
-        if (m->custom_up & 1) for (int i = 0; i < 15; i++) TRY(br_f16(br, &m->up2[i]));
-        if (m->custom_up & 2) for (int i = 0; i < 55; i++) TRY(br_f16(br, &m->up4[i]));
-        if (m->custom_up & 4) for (int i = 0; i < 210; i++) TRY(br_f16(br, &m->up8[i]));
+        // the custom up2 / up4 / up8 weights: read past (an upsampled frame is not decoded: ERR_UNSUP)
+        int custom_up = (int)br_u(br, 3), nw = 0;
+        float wt;
+        if (custom_up & 1) nw += 15;
+        if (custom_up & 2) nw += 55;
+        if (custom_up & 4) nw += 210;
+        for (int i = 0; i < nw; i++) TRY(br_f16(br, &wt));
     }
     return br_overrun(br) ? ERR_INVALID : 0;
 }
