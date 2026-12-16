@@ -3118,6 +3118,11 @@ typedef struct {
     int gx, gy, ngroups, lfgx, lfgy, nlfgroups;
 } FrameHeader;
 
+// A frame's rectangle (x0, y0, w x h) covers a canvas of cw x ch.
+static int covers(int64_t x0, int64_t y0, int64_t w, int64_t h, int64_t cw, int64_t ch) {
+    return x0 <= 0 && y0 <= 0 && x0 + w >= cw && y0 + h >= ch;
+}
+
 static int frame_header(Br *br, const Meta *m, int pw, int ph, FrameHeader *f) {
     memset(f, 0, sizeof(*f));
     f->is_last = 1;
@@ -3185,7 +3190,7 @@ static int frame_header(Br *br, const Meta *m, int pw, int ph, FrameHeader *f) {
             }
             f->w = (int)br_u32(br, 0, 8, 256, 11, 2304, 14, 18688, 30);
             f->h = (int)br_u32(br, 0, 8, 256, 11, 2304, 14, 18688, 30);
-            full_frame = f->x0 <= 0 && f->y0 <= 0 && (int64_t)f->w + f->x0 >= pw && (int64_t)f->h + f->y0 >= ph;
+            full_frame = covers(f->x0, f->y0, f->w, f->h, pw, ph);
         }
         if (f->type == FT_REGULAR || f->type == FT_SKIPPROG) {
             for (int i = -1; i < m->num_ec; i++) {
@@ -4974,8 +4979,7 @@ static int decode_batch(Frame *fr, Output *out, int *ferr, int n, int threads, i
         if (ferr[i] == ERR_INVALID) {
             *damaged = 1;
             // A full first frame skips the initial clear. Later rectangles need a defined background.
-            if (!*shown && !fr[i].h.is_last && out[i].ox <= 0 && out[i].oy <= 0 &&
-                (int64_t)out[i].ox + fr[i].h.w >= out[i].cw && (int64_t)out[i].oy + fr[i].h.h >= out[i].ch)
+            if (!*shown && !fr[i].h.is_last && covers(out[i].ox, out[i].oy, fr[i].h.w, fr[i].h.h, out[i].cw, out[i].ch))
                 clear_canvas(&out[i], fr[i].m);
         } else if (!e) e = ferr[i];
         *shown += !ferr[i];
@@ -5047,7 +5051,7 @@ int njxl_decode(const uint8_t *data, size_t len, unsigned flags, int format, voi
         const FrameHeader *h = &f->h;
         int keep = 0;
         if (!e && (h->type == FT_REGULAR || h->type == FT_SKIPPROG)) {
-            int full = h->x0 <= 0 && h->y0 <= 0 && (int64_t)h->x0 + h->w >= m->width && (int64_t)h->y0 + h->h >= m->height;
+            int full = covers(h->x0, h->y0, h->w, h->h, m->width, m->height);
             int replace = h->blend.mode == BLEND_REPLACE;
             for (int i = 0; i < m->num_ec; i++)
                 replace &= h->ec_blend[i].mode == BLEND_REPLACE && h->ec_blend[i].src == h->blend.src;
