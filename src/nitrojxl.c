@@ -995,20 +995,17 @@ typedef struct {
     uint8_t *icc; size_t icc_len;
 } Meta;
 
+// A size's width from its height by the ratio code 1 .. 7 (0: the width is coded).
+static uint64_t ratio_width(unsigned ratio, uint64_t h) {
+    static const uint8_t num[8] = {0, 1, 6, 4, 3, 16, 5, 2}, den[8] = {1, 1, 5, 3, 2, 9, 4, 1};
+    return h * num[ratio] / den[ratio];
+}
+
 static int size_header(Br *br, int *w, int *h) {
     int div8 = (int)br_u(br, 1);
     uint32_t hh = div8 ? (br_u(br, 5) + 1) * 8 : br_u32(br, 1, 9, 1, 13, 1, 18, 1, 30);
-    uint64_t ww;
-    switch (br_u(br, 3)) {
-    case 0: ww = div8 ? (br_u(br, 5) + 1) * 8 : br_u32(br, 1, 9, 1, 13, 1, 18, 1, 30); break;
-    case 1: ww = hh; break;
-    case 2: ww = (uint64_t)hh * 6 / 5; break;
-    case 3: ww = (uint64_t)hh * 4 / 3; break;
-    case 4: ww = (uint64_t)hh * 3 / 2; break;
-    case 5: ww = (uint64_t)hh * 16 / 9; break;
-    case 6: ww = (uint64_t)hh * 5 / 4; break;
-    default: ww = (uint64_t)hh * 2; break;
-    }
+    unsigned ratio = br_u(br, 3);
+    uint64_t ww = ratio ? ratio_width(ratio, hh) : div8 ? (br_u(br, 5) + 1) * 8 : br_u32(br, 1, 9, 1, 13, 1, 18, 1, 30);
     if (!hh || !ww || hh > 0x3fffffff || ww > 0x3fffffff) return ERR_LIMIT;
     *w = (int)ww; *h = (int)hh;
     return 0;
@@ -1117,17 +1114,9 @@ static int image_metadata(Br *br, Meta *m) {
             if ((m->have_preview = (int)br_u(br, 1))) {
                 int div8 = (int)br_u(br, 1);
                 uint32_t ph = div8 ? br_u32(br, 16, 0, 32, 0, 1, 5, 33, 9) * 8 : br_u32(br, 1, 6, 65, 8, 321, 10, 1345, 12);
-                uint64_t pw;
-                switch (br_u(br, 3)) {
-                case 0: pw = div8 ? br_u32(br, 16, 0, 32, 0, 1, 5, 33, 9) * 8 : br_u32(br, 1, 6, 65, 8, 321, 10, 1345, 12); break;
-                case 1: pw = ph; break;
-                case 2: pw = (uint64_t)ph * 6 / 5; break;
-                case 3: pw = (uint64_t)ph * 4 / 3; break;
-                case 4: pw = (uint64_t)ph * 3 / 2; break;
-                case 5: pw = (uint64_t)ph * 16 / 9; break;
-                case 6: pw = (uint64_t)ph * 5 / 4; break;
-                default: pw = (uint64_t)ph * 2; break;
-                }
+                unsigned ratio = br_u(br, 3);
+                uint64_t pw = ratio ? ratio_width(ratio, ph)
+                                    : div8 ? br_u32(br, 16, 0, 32, 0, 1, 5, 33, 9) * 8 : br_u32(br, 1, 6, 65, 8, 321, 10, 1345, 12);
                 if (!pw || !ph || pw > 4096 || ph > 4096) return ERR_INVALID;
                 m->preview_w = (int)pw; m->preview_h = (int)ph;
             }
