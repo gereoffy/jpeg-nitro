@@ -2636,24 +2636,29 @@ out:
     return rc;
 }
 
+// The public decode functions' common part: nj_decode_own with the stats cleared (or none wanted), then the
+// call's worker limit (call_workers) dropped.
+static int decode_call(const uint8_t *data, size_t len, const Output *o, int pieces, nj_stats *stats) {
+    nj_stats dummy;
+    if (!stats) stats = &dummy;
+    memset(stats, 0, sizeof *stats);
+    int rc = nj_decode_own(data, len, o, pieces, stats);
+    t_workers = 0;
+    return rc;
+}
+
 int nj_decode_planes(const uint8_t *data, size_t len, const nj_info *info, uint8_t *const planes[4],
                      const size_t pitch[4], int nthreads, nj_stats *stats) {
     Output o = {planes, pitch, NULL, 0, 0};
     const int pieces = call_workers(nthreads);
-    int rc;
 #ifdef NJ_REFERENCE
     if (g_engine == 1) {
-        rc = nj_decode(data, len, &o, pieces, stats);
+        int rc = nj_decode(data, len, &o, pieces, stats);
         t_workers = 0;
         return rc;
     }
 #endif
-    nj_stats dummy;
-    if (!stats) stats = &dummy;
-    memset(stats, 0, sizeof *stats);
-    rc = nj_decode_own(data, len, &o, pieces, stats);
-    t_workers = 0;
-    return rc;
+    return decode_call(data, len, &o, pieces, stats);
 }
 
 int nj_decode_planes16(const uint8_t *data, size_t len, const nj_info *info, uint16_t *const planes[4],
@@ -2661,12 +2666,7 @@ int nj_decode_planes16(const uint8_t *data, size_t len, const nj_info *info, uin
     (void)info;
     uint8_t *p8[4] = {(uint8_t *)planes[0], (uint8_t *)planes[1], (uint8_t *)planes[2], (uint8_t *)planes[3]};
     Output o = {p8, pitch, NULL, 0, 1};
-    nj_stats dummy;
-    if (!stats) stats = &dummy;
-    memset(stats, 0, sizeof *stats);
-    int rc = nj_decode_own(data, len, &o, call_workers(nthreads), stats);
-    t_workers = 0;
-    return rc;
+    return decode_call(data, len, &o, call_workers(nthreads), stats);
 }
 
 #ifdef NJ_REFERENCE
