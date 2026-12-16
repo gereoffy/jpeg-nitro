@@ -9,3 +9,5 @@
 
 // c * a / 255, rounded: a sample (0 .. 255) under an alpha or a coverage of 0 .. 255
 static inline int nitro_mul255(int c, int a) { return (c * a + 127) / 255; }
+// an int cut to 0 .. 255
+static inline uint8_t nitro_clamp8(int v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }

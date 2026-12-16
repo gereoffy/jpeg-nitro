@@ -3,6 +3,7 @@
 // nitrowebp: see nitrowebp.h
 #include "nitrowebp.h"
 #include "nitro_bytes.h"   // le32
+#include "nitro_pixel.h"   // nitro_clamp8
 #include "tiff.h"   // EXIF: the Orientation tag
 #include "nitro_os.h"
 
@@ -752,7 +753,6 @@ static int get_coeffs(Bool *b, const uint8_t (*prob)[3][11], int ctx, const int 
 
 #define BPS 32   // work buffer stride: a macroblock with its left column, top row and top-right pixels
 
-static inline uint8_t clip8(int v) { return v < 0 ? 0 : v > 255 ? 255 : (uint8_t)v; }
 
 static void inv_wht(const int16_t *in, int16_t *dc) {   // the Y2 block into the DC of the 16 Y blocks
     int t[16];
@@ -791,17 +791,17 @@ static void idct_add(const int16_t *in, uint8_t *dst) {   // 4x4 inverse DCT add
         int a = r[0] + r[2], b = r[0] - r[2];
         int c = MUL2(r[1]) - MUL1(r[3]), d = MUL1(r[1]) + MUL2(r[3]);
         uint8_t *o = dst + i * BPS;
-        o[0] = clip8(o[0] + ((a + d + 4) >> 3));
-        o[3] = clip8(o[3] + ((a - d + 4) >> 3));
-        o[1] = clip8(o[1] + ((b + c + 4) >> 3));
-        o[2] = clip8(o[2] + ((b - c + 4) >> 3));
+        o[0] = nitro_clamp8(o[0] + ((a + d + 4) >> 3));
+        o[3] = nitro_clamp8(o[3] + ((a - d + 4) >> 3));
+        o[1] = nitro_clamp8(o[1] + ((b + c + 4) >> 3));
+        o[2] = nitro_clamp8(o[2] + ((b - c + 4) >> 3));
     }
 }
 
 static void dc_add(int dc, uint8_t *dst) {   // a block with only a DC coefficient
     int v = (dc + 4) >> 3;
     for (int y = 0; y < 4; y++)
-        for (int x = 0; x < 4; x++) dst[y * BPS + x] = clip8(dst[y * BPS + x] + v);
+        for (int x = 0; x < 4; x++) dst[y * BPS + x] = nitro_clamp8(dst[y * BPS + x] + v);
 }
 
 // 16x16 / 8x8 prediction into dst (n x n; the row above at dst - BPS, the column left at dst - 1)
@@ -823,7 +823,7 @@ static void predict_block(uint8_t *dst, int n, int mode, int top, int left) {
         int P = A[-1];
         for (int y = 0; y < n; y++) {
             int L = dst[y * BPS - 1] - P;
-            for (int x = 0; x < n; x++) dst[y * BPS + x] = clip8(L + A[x]);
+            for (int x = 0; x < n; x++) dst[y * BPS + x] = nitro_clamp8(L + A[x]);
         }
     }
 }
@@ -845,7 +845,7 @@ static void predict_sub(uint8_t *dst, int mode) {   // 4x4 subblock (above: 8 pi
     }
     case B_TM_PRED:
         for (int r = 0; r < 4; r++)
-            for (int c = 0; c < 4; c++) B[r][c] = clip8(L[r] + A[c] - P);
+            for (int c = 0; c < 4; c++) B[r][c] = nitro_clamp8(L[r] + A[c] - P);
         break;
     case B_VE_PRED:
         for (int c = 0; c < 4; c++) B[0][c] = B[1][c] = B[2][c] = B[3][c] = AVG3(c ? A[c - 1] : P, A[c], A[c + 1]);

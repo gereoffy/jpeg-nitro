@@ -3,6 +3,7 @@
 // nitrohevc: see nitrohevc.h. Section numbers refer to ITU-T H.265 (v4 and later).
 #include "nitrohevc.h"
 #include "nitro_bytes.h"   // be16
+#include "nitro_pixel.h"   // nitro_clamp8
 #include "nitro_os.h"   // parallel loop (a thread pool)
 
 #include <pthread.h>
@@ -11,8 +12,6 @@
 #include <string.h>
 
 #define CLIP3(lo, hi, v) ((v) < (lo) ? (lo) : (v) > (hi) ? (hi) : (v))
-
-static inline uint8_t clip_pixel(int v) { return (uint8_t)CLIP3(0, 255, v); }
 
 // ---------------------------------------------------------------------------
 // NAL units: emulation prevention bytes removed (RBSP), with the positions of the
@@ -1034,9 +1033,9 @@ static void intra_predict(Dec *d, int c, int x0, int y0, int log2, int mode) {
                 for (int x = 0; x < n; x++) dst[x * stride + y] = blk[y * n + x];
         if (c == 0 && n < 32) {
             if (mode == 26)
-                for (int y = 0; y < n; y++) dst[y * stride] = clip_pixel(top[1] + ((left[y + 1] - left[0]) >> 1));
+                for (int y = 0; y < n; y++) dst[y * stride] = nitro_clamp8(top[1] + ((left[y + 1] - left[0]) >> 1));
             if (mode == 10)
-                for (int x = 0; x < n; x++) dst[x] = clip_pixel(left[1] + ((top[x + 1] - top[0]) >> 1));
+                for (int x = 0; x < n; x++) dst[x] = nitro_clamp8(left[1] + ((top[x + 1] - top[0]) >> 1));
         }
     }
 }
@@ -1246,7 +1245,7 @@ static int residual(Dec *d, int x0, int y0, int log2, int c, int pred_mode) {
     // reconstruction
     uint8_t *dst = d->plane[c] + (size_t)y0 * d->stride[c] + x0;
     for (int y = 0; y < n; y++)
-        for (int x = 0; x < n; x++) dst[y * d->stride[c] + x] = clip_pixel(dst[y * d->stride[c] + x] + res[y * n + x]);
+        for (int x = 0; x < n; x++) dst[y * d->stride[c] + x] = nitro_clamp8(dst[y * d->stride[c] + x] + res[y * n + x]);
     return 0;
 }
 

@@ -3,7 +3,7 @@
 // nitro_convert: decoded planes -> RGB, multi-threaded. See nitro_convert.h.
 #include "nitro_convert.h"
 #include "nitro_os.h"
-#include "nitro_pixel.h"   // nitro_mul255
+#include "nitro_pixel.h"   // nitro_mul255, nitro_clamp8
 
 #include <stdlib.h>
 #include <string.h>
@@ -30,8 +30,6 @@ static void build_tables(Tables *t, int limited) {
         t->cb_g[i] = -FIX(0.34414 * kc) * x + ONE_HALF;
     }
 }
-
-static inline uint8_t clamp255(int v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }
 
 typedef struct {
     const uint8_t *p;
@@ -151,9 +149,9 @@ static void convert(const Comp *comps, int nc, int W, int H, Out out, uint8_t *d
                 int r = yrow[x], g = cbr[x], b = crr[x];
                 if (out.ycc) {
                     int Y = t->y[r], cb = g, cr = b;
-                    r = clamp255(Y + t->cr_r[cr]);
-                    g = clamp255(Y + (int)((t->cb_g[cb] + t->cr_g[cr]) >> SCALEBITS));
-                    b = clamp255(Y + t->cb_b[cb]);
+                    r = nitro_clamp8(Y + t->cr_r[cr]);
+                    g = nitro_clamp8(Y + (int)((t->cb_g[cb] + t->cr_g[cr]) >> SCALEBITS));
+                    b = nitro_clamp8(Y + t->cb_b[cb]);
                     if (nc == 4) r = 255 - r, g = 255 - g, b = 255 - b;   // (YCCK: Y Cb Cr are the inverted C M Y, as libjpeg)
                 }
                 if (nc == 4 && out.cmyk) {   // (the ink amounts, converted with the row below)
@@ -196,9 +194,9 @@ void nc_ycc_row_bgrx(uint8_t *px, size_t n) {
     const Tables *t = &g_full;
     for (size_t i = 0; i < n; i++, px += 4) {
         int Y = t->y[px[0]], cb = px[1], cr = px[2];
-        px[0] = clamp255(Y + t->cb_b[cb]);
-        px[1] = clamp255(Y + (int)((t->cb_g[cb] + t->cr_g[cr]) >> SCALEBITS));
-        px[2] = clamp255(Y + t->cr_r[cr]);
+        px[0] = nitro_clamp8(Y + t->cb_b[cb]);
+        px[1] = nitro_clamp8(Y + (int)((t->cb_g[cb] + t->cr_g[cr]) >> SCALEBITS));
+        px[2] = nitro_clamp8(Y + t->cr_r[cr]);
     }
 }
 
