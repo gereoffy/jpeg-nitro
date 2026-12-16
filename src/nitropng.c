@@ -7,7 +7,6 @@
 #include "tiff.h"   // eXIf: the Orientation tag
 
 #include "nitro_os.h"   // parallel loop, clock, CPU count
-#include <stdio.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1012,17 +1011,14 @@ static int inflate_parallel(const uint8_t *d, size_t dl, const uint8_t *ztrail_b
             ch[i].cap = bytes / sizeof(uint16_t) - OUT_PAD;
         }
     }
-    double tp0 = nitro_now_ms();
     // phase 1: block starts (chunk 0 starts at bit 0 by definition)
     ch[0].start = 0;
     nitro_parallel((size_t)(N - 1), ^(size_t k) { pc_find(d, dl, &ch[k + 1], limit); });
-    double tp1 = nitro_now_ms();
     // phase 2: decode until reaching the next chunk's start (chunk 0: straight into out)
     nitro_parallel((size_t)N, ^(size_t i) {
         if (i == 0) pc_decode0(d, dl, ch, N, out, outlen);
         else if (!ch[i].err) pc_decode(d, dl, ch, N, (int)i, limit);
     });
-    double tp2 = nitro_now_ms();
     // stitch: follow the chain of chunks from the first one
     chain = malloc(N * sizeof *chain);
     off = calloc(N, sizeof *off);
@@ -1056,16 +1052,6 @@ static int inflate_parallel(const uint8_t *d, size_t dl, const uint8_t *ztrail_b
             if (k && resolve(out, o, c->o, 0, t0)) *pbad = 1;
             ad[k] = adler32(1, out + o, c->n);
         });
-        double tp3 = nitro_now_ms();
-        if (getenv("NP_DEBUG")) {
-            size_t ph = 0;
-            for (int k = 1; k < nc; k++) {
-                PChunk *c = &ch[chain[k]];
-                for (size_t i = 0; i < c->n; i++) ph += c->o[i] >= 256;
-            }
-            fprintf(stderr, "  find %.1f  decode %.1f  resolve+adler %.1f ms | placeholders %zu\n",
-                    tp1 - tp0, tp2 - tp1, tp3 - tp2, ph);
-        }
         uint32_t a = ad[0];
         for (int k = 1; k < nc; k++) a = adler32_combine(a, ad[k], ch[chain[k]].n);
         free(ad);
