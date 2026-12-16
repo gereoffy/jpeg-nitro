@@ -4081,10 +4081,12 @@ static inline float epf_inv_sigma(const Frame *f, int bx, int by) {
     return 1.0f / s;
 }
 
+// the EPF's distance: a pixel and its four neighbours (row, column)
+static const int PLUS[5][2] = {{0, 0}, {-1, 0}, {0, -1}, {1, 0}, {0, 1}};
+
 // one pixel of an EPF step (the scalar path: a block's partial rows)
 static void epf_pixel(const Frame *f, const float *rows7[3][7], float *o[3], int x, int y, int step, int nk, const int (*off)[2],
                       int yb, float sm, float bsm) {
-    static const int PLUS[5][2] = {{0, 0}, {-1, 0}, {0, -1}, {1, 0}, {0, 1}};
     const FrameHeader *h = &f->h;
     const float *const *rows[3] = {rows7[0] + 1, rows7[1] + 1, rows7[2] + 1};   // (rows -2 .. 2)
     float is = epf_inv_sigma(f, x >> 3, y >> 3);
@@ -4121,7 +4123,6 @@ static void epf_pixel(const Frame *f, const float *rows7[3][7], float *o[3], int
 static void stage_epf(const Frame *f, const Stripe *in, Stripe *out, int step) {
     static const int OFF12[12][2] = {{-2, 0}, {-1, -1}, {-1, 0}, {-1, 1}, {0, -2}, {0, -1}, {0, 1}, {0, 2}, {1, -1}, {1, 0}, {1, 1}, {2, 0}};
     static const int OFF4[4][2] = {{-1, 0}, {0, -1}, {0, 1}, {1, 0}};
-    static const int PLUS[5][2] = {{0, 0}, {-1, 0}, {0, -1}, {1, 0}, {0, 1}};
     const FrameHeader *h = &f->h;
     int x0 = out->x0, x1 = out->x1, nk = step == 0 ? 12 : 4;
     const int (*off)[2] = step == 0 ? OFF12 : OFF4;
