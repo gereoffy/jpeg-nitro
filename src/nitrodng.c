@@ -1472,6 +1472,14 @@ static void sony_block(const uint8_t *s, const uint16_t *curve, uint16_t *out) {
     }
 }
 
+// A row of n uncompressed 16-bit samples, little- or big-endian, into o.
+static inline void row16(uint16_t *o, const uint8_t *s, int n, int le) {
+    if (le)
+        for (int x = 0; x < n; x++) o[x] = (uint16_t)(s[2 * x] | s[2 * x + 1] << 8);
+    else
+        for (int x = 0; x < n; x++) o[x] = (uint16_t)(s[2 * x] << 8 | s[2 * x + 1]);
+}
+
 // The raw samples of an ARW (raw: zeros), bands of rows in parallel. Returns 1 if the data is cut off, else 0.
 static int sony_decode(const uint8_t *data, size_t len, const ndng_info *in, uint16_t *raw, int nthreads) {
     if (in->sony_fmt) {   // uncompressed: 16-bit samples, or 12-bit ones packed from the lowest bit up (x 4: the levels' scale)
@@ -1484,7 +1492,7 @@ static int sony_decode(const uint8_t *data, size_t len, const ndng_info *in, uin
                 uint16_t *o = raw + (size_t)y * w;
                 if ((size_t)(y + 1) * row > n) return;   // (cut off: the rest stays 0)
                 if (fmt == 1)
-                    for (int x = 0; x < w; x++) o[x] = (uint16_t)(s[2 * x] | s[2 * x + 1] << 8);
+                    row16(o, s, w, 1);
                 else
                     for (int x = 0; x < w; x += 2, s += 3) {
                         o[x] = (uint16_t)((s[0] | (s[1] & 15) << 8) << 2);
@@ -1580,10 +1588,8 @@ int ndng_decode(const uint8_t *data, size_t len, const ndng_info *in, uint8_t *b
                 uint16_t *o = praw + (size_t)(ty + y) * rw + tx;
                 if (bytes == 1)
                     for (int x = 0; x < w; x++) o[x] = s[x];
-                else if (pt->le)
-                    for (int x = 0; x < w; x++) o[x] = (uint16_t)(s[2 * x] | s[2 * x + 1] << 8);
                 else
-                    for (int x = 0; x < w; x++) o[x] = (uint16_t)(s[2 * x] << 8 | s[2 * x + 1]);
+                    row16(o, s, w, pt->le);
             }
         }
         atomic_fetch_add(pparts, (int)MIN(k, (size_t)1 << 20));
