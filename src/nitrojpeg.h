@@ -91,6 +91,8 @@ int nj_find_embedded(const uint8_t *data, size_t len, size_t *offset, size_t *si
 // pitch[c] >= plane_w[c]. nthreads: 1 on the calling thread, N on at most N threads (a
 // progressive file on at most 4 of them: more can't be kept busy), <= 0 on all CPUs or as
 // many as nj_set_max_workers says. Returns 0 on success.
+// info: nj_read_info's result for the same data, which sizes the planes; the decoder parses the headers again and
+// does not read it (a parse is well under a thousandth of a decode, 0.2 us).
 int nj_decode_planes(const uint8_t *data, size_t len, const nj_info *info,
                      uint8_t *const planes[4], const size_t pitch[4],
                      int nthreads, nj_stats *stats);
