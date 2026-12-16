@@ -37,19 +37,6 @@ char *nv_ext_list(char *buf, size_t n, const char *prefix, const char *sep);
 // cannot be read (or is empty / absurdly large).
 uint8_t *nv_read_file(const char *path, size_t *len);
 
-// PSD / PSB: only what the merged image needs (most of a big PSD is layer data). A slim PSD in
-// memory: header + colour mode data + image resources (ICC profile) + an empty layer section
-// that keeps the layer count's sign (merged transparency) + the merged image data; the 64-byte
-// padding after it. NULL if the file is not a sane PSD (the caller reads it all).
-uint8_t *nv_read_psd_merged(const char *path, size_t *len);
-
-// Camera raw files by their extension (CR2, NEF, NRW, ARW, RAF): reads only the start (the TIFF
-// directories) and the full-size JPEG nitrojpeg finds there, not the raw data (most of the 10-30
-// MB); with the 64-byte padding. *orientation: the raw file's (0: the JPEG's own, RAF). NULL if
-// it is not such a file, there is no such JPEG, or nitrodng develops its raw image (an ARW whose JPEG is
-// only 1616 x 1080): the caller reads it all.
-uint8_t *nv_read_raw_jpeg(const char *path, size_t *len, int *orientation);
-
 // What a viewer decodes: a PSD's merged image, a camera raw's JPEG (*raw_read = 1, *raw_orientation:
 // the raw file's, 0: the JPEG's own) or the whole file; with the 64-byte padding. A PSD nitropsd
 // cannot decode, or larger than max_tex, is read whole (the platform's decoder gets it). NULL if

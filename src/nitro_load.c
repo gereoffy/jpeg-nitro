@@ -183,7 +183,11 @@ uint8_t *nv_read_file(const char *path, size_t *len) {
     return d;
 }
 
-uint8_t *nv_read_psd_merged(const char *path, size_t *len) {
+// PSD / PSB: only what the merged image needs (most of a big PSD is layer data). A slim PSD in
+// memory: header + colour mode data + image resources (ICC profile) + an empty layer section
+// that keeps the layer count's sign (merged transparency) + the merged image data; the 64-byte
+// padding after it. NULL if the file is not a sane PSD (the caller reads it all).
+static uint8_t *read_psd_merged(const char *path, size_t *len) {
     FILE *f = open_rb(path);
     if (!f) return NULL;
     uint8_t *out = NULL, h[26], b[8];
@@ -230,7 +234,12 @@ done:
     return out;
 }
 
-uint8_t *nv_read_raw_jpeg(const char *path, size_t *len, int *orientation) {
+// Camera raw files by their extension (CR2, NEF, NRW, ARW, RAF): reads only the start (the TIFF
+// directories) and the full-size JPEG nitrojpeg finds there, not the raw data (most of the 10-30
+// MB); with the 64-byte padding. *orientation: the raw file's (0: the JPEG's own, RAF). NULL if
+// it is not such a file, there is no such JPEG, or nitrodng develops its raw image (an ARW whose JPEG is
+// only 1616 x 1080): the caller reads it all.
+static uint8_t *read_raw_jpeg(const char *path, size_t *len, int *orientation) {
     static const char *const e[] = {"cr2", "nef", "nrw", "arw", "raf", NULL};
     if (!nv_has_ext(path, e)) return NULL;
     FILE *f = open_rb(path);
@@ -263,7 +272,7 @@ uint8_t *nv_read_image(const char *path, size_t *len, int max_tex, int *raw_orie
     *raw_orientation = 0;
     *raw_read = 0;
     if (nv_has_ext(path, psd)) {
-        data = nv_read_psd_merged(path, len);
+        data = read_psd_merged(path, len);
         ps_info pi;   // only if nitropsd can decode it: the platform's decoder gets the whole file
         if (data && (ps_read_info(data, *len, &pi) || !pi.supported || pi.width > max_tex || pi.height > max_tex)) {
             free(data);
@@ -272,7 +281,7 @@ uint8_t *nv_read_image(const char *path, size_t *len, int max_tex, int *raw_orie
     }
     int orient = 0;   // a camera raw (CR2, NEF ...) shows its full-size JPEG (nitrojpeg finds it): only that is read
                       // (an ARW with a small one: the whole file, developed by nitrodng)
-    if (!data && (data = nv_read_raw_jpeg(path, len, &orient))) {
+    if (!data && (data = read_raw_jpeg(path, len, &orient))) {
         *raw_orientation = orient;   // (0: the JPEG's own, RAF)
         *raw_read = 1;
     }
