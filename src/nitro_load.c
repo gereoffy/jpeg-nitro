@@ -55,20 +55,13 @@ int nv_has_ext(const char *path, const char *const *exts) {
 int nv_is_image_name(const char *path) { return nv_has_ext(path, nv_image_exts); }
 
 #ifdef _WIN32
+// (a wide path: an extension is ASCII and short, so the path's last characters as chars are all nv_has_ext needs)
 int nv_has_ext_w(const wchar_t *path, const char *const *exts) {
-    const wchar_t *name = path;
-    for (const wchar_t *c = path; *c; c++)
-        if (*c == L'/' || *c == L'\\') name = c + 1;
-    size_t n = wcslen(name);
-    for (int i = 0; exts[i]; i++) {
-        size_t k = strlen(exts[i]);
-        if (n < k + 1 || name[n - k - 1] != L'.') continue;
-        const wchar_t *a = name + n - k;
-        const char *b = exts[i];
-        while (*a && *b && *a < 128 && lower((int)*a) == (int)*b) a++, b++;
-        if (!*a && !*b) return 1;
-    }
-    return 0;
+    char tail[64];
+    size_t n = wcslen(path), k = n < sizeof tail - 1 ? n : sizeof tail - 1;
+    for (size_t i = 0; i < k; i++) tail[i] = path[n - k + i] < 128 ? (char)path[n - k + i] : '?';
+    tail[k] = 0;
+    return nv_has_ext(tail, exts);
 }
 
 int nv_is_image_name_w(const wchar_t *path) { return nv_has_ext_w(path, nv_image_exts); }
