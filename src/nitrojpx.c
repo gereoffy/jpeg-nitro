@@ -34,7 +34,7 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "nitrojpx.h"
 #include "nitro_bytes.h"   // be16, be32
-#include "nitro_pixel.h"   // nitro_mul255, nitro_clamp8
+#include "nitro_pixel.h"   // imin, imax, cdiv, nitro_mul255, nitro_clamp8
 #include "nitro_os.h"
 #include <limits.h>
 #include <math.h>
@@ -49,9 +49,6 @@
 #define ITEM_LIMIT 1000000
 #define POC_LIMIT 32
 
-static int imin(int a, int b) { return a < b ? a : b; }
-static int imax(int a, int b) { return a > b ? a : b; }
-static int cdiv(int a, int b) { return (int)(((int64_t)a + b - 1) / b); }
 static int cshift(int a, int n) { return (int)(((int64_t)a + ((int64_t)1 << n) - 1) >> n); }
 static int ilog(unsigned a) { int n = 0; while (a >>= 1) n++; return n; }
 

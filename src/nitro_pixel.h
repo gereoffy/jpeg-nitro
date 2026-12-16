@@ -7,6 +7,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// the smaller and the larger of two ints; a / b rounded up (a >= 0, b > 0)
+static inline int imin(int a, int b) { return a < b ? a : b; }
+static inline int imax(int a, int b) { return a > b ? a : b; }
+static inline int cdiv(int a, int b) { return (int)(((int64_t)a + b - 1) / b); }
+
 // c * a / 255, rounded: a sample (0 .. 255) under an alpha or a coverage of 0 .. 255
 static inline int nitro_mul255(int c, int a) { return (c * a + 127) / 255; }
 // an int cut to 0 .. 255

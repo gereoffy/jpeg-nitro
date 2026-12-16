@@ -43,6 +43,7 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "nitrojxl.h"
 #include "nitro_bytes.h"   // be32
+#include "nitro_pixel.h"   // imin, imax, cdiv
 #include "nitro_os.h"
 #include <limits.h>
 #include <math.h>
@@ -206,9 +207,6 @@ void njxl_stream_free(njxl_stream *stream) {
 #define ERR_LIMIT NJXL_LIMIT
 #define TRY(x) do { int e_ = (x); if (e_) return e_; } while (0)
 
-static inline int imin(int a, int b) { return a < b ? a : b; }
-static inline int imax(int a, int b) { return a > b ? a : b; }
-static inline int cdiv(int a, int b) { return (int)(((int64_t)a + b - 1) / b); }
 static inline int floor_log2(uint64_t x) { return 63 - __builtin_clzll(x); }   // x > 0
 static inline int ceil_log2(uint64_t x) { return x <= 1 ? 0 : floor_log2(x - 1) + 1; }
 static inline int32_t unpack_signed(uint32_t v) { return (int32_t)((v >> 1) ^ (0u - (v & 1))); }

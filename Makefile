@@ -640,10 +640,10 @@ build/jxlcontainer-asan: bench/jxlcontainer.c src/nitrojxl.c src/nitrojxl.h
 	@mkdir -p $(@D)
 	$(CC) $(ASAN) bench/jxlcontainer.c src/nitrojxl.c $(THREADLIBS) -lm -o $@
 
-bench/jxldec: bench/jxldec.c src/nitrojxl.c src/nitrojxl.h src/nitro_os.h src/nitro_bytes.h
+bench/jxldec: bench/jxldec.c src/nitrojxl.c src/nitrojxl.h src/nitro_os.h src/nitro_bytes.h src/nitro_pixel.h
 	$(CC) $(CFLAGS) bench/jxldec.c src/nitrojxl.c $(THREADLIBS) -lm -o $@
 
-bench/jxlrobust: bench/jxlrobust.c src/nitrojxl.c src/nitrojxl.h src/nitro_os.h src/nitro_bytes.h
+bench/jxlrobust: bench/jxlrobust.c src/nitrojxl.c src/nitrojxl.h src/nitro_os.h src/nitro_bytes.h src/nitro_pixel.h
 	$(CC) $(ASAN) bench/jxlrobust.c src/nitrojxl.c $(THREADLIBS) -lm -o $@
 
 # nitropcx on damaged PCX files (one thread and in parallel: the same picture)
