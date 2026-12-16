@@ -4910,16 +4910,24 @@ static int first_codestream(const uint8_t *data, size_t len, const uint8_t **cs,
     return -1;
 }
 
+// read_headers, and again as a container cut off in its codestream when the whole file is not one (*cut: so read).
+static int read_headers_cut(const uint8_t *data, size_t len, Image *im, int *cut) {
+    int e = read_headers(data, len, im, 0);
+    *cut = 0;
+    if (e == NJXL_INVALID && data && !codestream_magic(data, len)) {
+        image_free(im);
+        e = read_headers(data, len, im, 1);
+        *cut = 1;
+    }
+    return e;
+}
+
 int njxl_info_read(const uint8_t *data, size_t len, njxl_info *info) {
     Image im;
     if (!info) return NJXL_INVALID;
     memset(info, 0, sizeof(*info));
     if (!data) return NJXL_INVALID;
-    int e = read_headers(data, len, &im, 0);
-    if (e == NJXL_INVALID && !codestream_magic(data, len)) {   // (a container's start: cut off in its codestream)
-        image_free(&im);
-        e = read_headers(data, len, &im, 1);
-    }
+    int cut, e = read_headers_cut(data, len, &im, &cut);   // (a container's start: cut off in its codestream)
     if (!e) {
         fill_info(&im, info);
         Colour k;
@@ -4971,12 +4979,7 @@ int njxl_decode(const uint8_t *data, size_t len, unsigned flags, int format, voi
     if (!info) info = &tmp;
     memset(info, 0, sizeof(*info));
     if (!pixels || (format != NJXL_BGRA8 && format != NJXL_RGBA16 && format != NJXL_SAMPLES16)) return NJXL_INVALID;
-    int e = read_headers(data, len, &im, 0), damaged = 0;
-    if (e == NJXL_INVALID && data && !codestream_magic(data, len)) {   // (a container cut off in its codestream)
-        image_free(&im);
-        e = read_headers(data, len, &im, 1);
-        damaged = 1;
-    }
+    int damaged, e = read_headers_cut(data, len, &im, &damaged);   // (a container cut off in its codestream: damaged)
     Meta *m = &im.m;
     Br *br = &im.br;
     if (!e) {   // (a row's bytes in the format: the pitch holds them)
