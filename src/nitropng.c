@@ -403,6 +403,26 @@ static inline int stored_len(BR *r) {
     return (slen ^ 0xFFFF) != nlen ? -1 : (int)slen;
 }
 
+// The n bytes of a stored block (after stored_len) into out8, or out16 (out8 NULL) as 16-bit values, at *pos: the
+// whole bytes still in the reader's buffer first, then the rest straight from the data (the reader moved past
+// them). -1 if they run past the data.
+static inline __attribute__((always_inline)) int stored_copy(BR *r, unsigned n, uint8_t *out8, uint16_t *out16, size_t *pos) {
+    for (; n && r->cnt >= 8; n--) {
+        if (out8) out8[(*pos)++] = (uint8_t)r->buf;
+        else out16[(*pos)++] = (uint8_t)r->buf;
+        br_skip(r, 8);
+    }
+    const uint8_t *src = r->p - r->cnt / 8;   // cnt is 0 here, or we are still inside the buffer
+    if (n) {
+        if (src + n > r->end) return -1;
+        if (out8) memcpy(out8 + *pos, src, n);
+        else for (unsigned k = 0; k < n; k++) out16[*pos + k] = src[k];
+        *pos += n;
+        br_init(r, r->base, (size_t)(r->end - r->base), (uint64_t)(src + n - r->base) * 8);
+    }
+    return 0;
+}
+
 // Decodes one deflate block (header at the reader's position) into out.
 static int inflate8_one(BR *r, uint8_t *out, size_t *ppos, size_t cap, Tables *t, int *final) {
     {
@@ -412,18 +432,7 @@ static int inflate8_one(BR *r, uint8_t *out, size_t *ppos, size_t cap, Tables *t
         br_skip(r, 3);
         if (btype == 0) {   // stored
             int n = stored_len(r);
-            if (n < 0 || *ppos + (size_t)n > cap) return -1;
-            unsigned slen = (unsigned)n;
-            // the remaining buffered bits are whole bytes: read them, then the rest directly
-            for (; slen && r->cnt >= 8; slen--) { out[(*ppos)++] = (uint8_t)r->buf; br_skip(r, 8); }
-            const uint8_t *src = r->p - r->cnt / 8;   // cnt is 0 here, or we are still inside the buffer
-            if (slen) {
-                if (src + slen > r->end) return -1;
-                memcpy(out + *ppos, src, slen);
-                *ppos += slen;
-                uint64_t np = (uint64_t)(src + slen - r->base) * 8;
-                br_init(r, r->base, (size_t)(r->end - r->base), np);
-            }
+            if (n < 0 || *ppos + (size_t)n > cap || stored_copy(r, (unsigned)n, out, NULL, ppos)) return -1;
         } else if (btype == 1) {
             if (decode_symbols8(r, &g_fixed, out, ppos, cap)) return -1;
         } else if (btype == 2) {
@@ -809,17 +818,7 @@ static int decode_block16(BR *r, Tables *t, uint16_t **o, size_t *pos, size_t *c
     br_skip(r, 3);
     if (btype == 0) {
         int n = stored_len(r);
-        if (n < 0 || grow16(o, cap, *pos + (size_t)n)) return -1;
-        unsigned slen = (unsigned)n;
-        uint16_t *out = *o;
-        for (; slen && r->cnt >= 8; slen--) { out[(*pos)++] = (uint8_t)r->buf; br_skip(r, 8); }
-        const uint8_t *src = r->p;
-        if (slen) {
-            if (src + slen > r->end) return -1;
-            for (unsigned k = 0; k < slen; k++) out[(*pos)++] = src[k];
-            br_init(r, r->base, (size_t)(r->end - r->base), (uint64_t)(src + slen - r->base) * 8);
-        }
-        return 0;
+        return n < 0 || grow16(o, cap, *pos + (size_t)n) ? -1 : stored_copy(r, (unsigned)n, NULL, *o, pos);
     }
     if (btype == 1) return decode_symbols16(r, &g_fixed, o, pos, cap, limit);
     if (btype == 2) return read_dynamic(r, t) ? -1 : decode_symbols16(r, t, o, pos, cap, limit);
