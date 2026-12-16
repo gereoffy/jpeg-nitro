@@ -1147,6 +1147,15 @@ static int ht_decode(const uint8_t *data, int lcup, int len2, int passes, int zb
     return 0;
 }
 
+// A code-block's coefficient into dst at `at`: mag twice its magnitude (the bin centre in), neg its sign; the ROI's
+// shift undone, then as an integer (reversible) or scaled by the band's step.
+static inline __attribute__((always_inline)) void put_coefficient(void *dst, size_t at, const Coding *co, const Band *b,
+                                                                  uint32_t mag, int neg) {
+    if (co->roi && (mag >> 1) >= (1u << co->roi)) mag >>= co->roi;
+    if (co->reversible) ((int32_t *)dst)[at] = neg ? -(int32_t)(mag >> 1) : (int32_t)(mag >> 1);
+    else { float f = (float)(mag * 0.5 * b->step); ((float *)dst)[at] = neg ? -f : f; }
+}
+
 // An HT code-block: its cleanup segment and its refinement segment (both passes in one) decoded,
 // then the samples written as block_decode's are.
 static int ht_block(Jpx *j, const Block *cb, const Band *b, const Coding *co, void *dst, int stride, int ox, int oy) {
@@ -1165,11 +1174,8 @@ static int ht_block(Jpx *j, const Block *cb, const Band *b, const Coding *co, vo
         rc = ht_decode(data, len1, len2, passes, cb->zbp, out, w, h, w, co->style & 8, scratch, nscratch) ? 1 : 0;
     }
     if (!rc) for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
-        uint32_t v = out[(size_t)y * w + x], mag = (v & 0x7fffffff) >> (30 - b->mb);   // (twice the magnitude, its bin centre in)
-        if (co->roi && (mag >> 1) >= (1u << co->roi)) mag >>= co->roi;
-        size_t at = (size_t)(oy + y) * stride + ox + x;
-        if (co->reversible) ((int32_t *)dst)[at] = v >> 31 ? -(int32_t)(mag >> 1) : (int32_t)(mag >> 1);
-        else { float f = (float)(mag * 0.5 * b->step); ((float *)dst)[at] = v >> 31 ? -f : f; }
+        uint32_t v = out[(size_t)y * w + x];
+        put_coefficient(dst, (size_t)(oy + y) * stride + ox + x, co, b, (v & 0x7fffffff) >> (30 - b->mb), (int)(v >> 31));
     }
     jfree(j, data); jfree(j, out); jfree(j, scratch);
     return rc;
@@ -1238,11 +1244,7 @@ static int block_decode(Jpx *j, const Block *cb, const Band *b, const Coding *co
 write:
     for (int y = 0; y < c.h; y++) for (int x = 0; x < c.w; x++) {
         int k = (y + 1) * c.stride + x + 1;
-        uint32_t mag = c.mag[k];
-        if (co->roi && (mag >> 1) >= (1u << co->roi)) mag >>= co->roi;
-        size_t at = (size_t)(oy + y) * stride + ox + x;
-        if (co->reversible) ((int32_t *)dst)[at] = c.state[k] & NEG ? -(int32_t)(mag >> 1) : (int32_t)(mag >> 1);
-        else { float v = (float)(mag * 0.5 * b->step); ((float *)dst)[at] = c.state[k] & NEG ? -v : v; }
+        put_coefficient(dst, (size_t)(oy + y) * stride + ox + x, co, b, c.mag[k], c.state[k] & NEG);
     }
     jfree(j, c.state); jfree(j, c.mag); return rc;
 }
