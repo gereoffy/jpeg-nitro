@@ -866,12 +866,11 @@ static int ljpeg_decode(const uint8_t *d, size_t n, uint16_t *out, int tw, int t
             }
         } else if (m == 0xC4) {   // DHT
             size_t q = 0;
-            while (q + 17 <= l - 2) {
-                int cls = s[q] >> 4, id = s[q] & 15;
-                int total = 0;
-                for (int i = 0; i < 16; i++) total += s[q + 1 + i];
-                if (cls != 0 || id > 3 || total > 256 || q + 17 + (size_t)total > l - 2) goto out;
-                if (build_huff(&huff[id], s + q + 1, s + q + 17, total)) goto out;
+            while (q + 17 <= sl) {
+                int cls, id, total;
+                uint8_t bits[17];
+                if (jpeg_dht_table(s, sl, q, &cls, &id, bits, &total) || cls != 0 || total > 256) goto out;
+                if (build_huff(&huff[id], bits + 1, s + q + 17, total)) goto out;
                 have[id] = 1;
                 q += 17 + (size_t)total;
             }

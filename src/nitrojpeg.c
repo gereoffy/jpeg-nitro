@@ -214,17 +214,6 @@ static inline int huff_slow(const HuffTable *t, uint64_t w, int *sym) {
 }
 #endif
 
-// One table of a DHT segment, at q: its class (*tc) and id (*th), the code counts per length
-// (bits[1..16]) and their total (*n; the values follow at q + 17). -1 if not a valid one.
-static int dht_entry(const uint8_t *seg, size_t sl, size_t q, int *tc, int *th, uint8_t bits[17], int *n) {
-    *tc = seg[q] >> 4;
-    *th = seg[q] & 15;
-    *n = 0;
-    bits[0] = 0;
-    for (int l = 1; l <= 16; l++) { bits[l] = seg[q + l]; *n += bits[l]; }
-    return *th > 3 || *tc > 1 || q + 17 + (size_t)*n > sl ? -1 : 0;
-}
-
 
 // ---------------------------------------------------------------------------
 // parsed file
@@ -339,7 +328,7 @@ static int parse(const uint8_t *d, size_t len, Jpeg *j, int tables, int cs) {
             while (q + 17 <= sl) {
                 int tc, th, n;
                 uint8_t bits[17];
-                if (dht_entry(seg, sl, q, &tc, &th, bits, &n)) return -1;
+                if (jpeg_dht_table(seg, sl, q, &tc, &th, bits, &n)) return -1;
                 if (build_huff(tc ? &j->ac[th] : &j->dc[th], bits, seg + q + 17, n, tables, tc)) return -1;
                 q += 17 + n;
             }
@@ -2131,7 +2120,7 @@ static int prog_layout(Prog *P) {
             while (q + 17 <= sl) {
                 int tc, th, n;
                 uint8_t b[17];
-                if (dht_entry(seg, sl, q, &tc, &th, b, &n)) return -1;
+                if (jpeg_dht_table(seg, sl, q, &tc, &th, b, &n)) return -1;
                 if (P->ntabs == (int)(sizeof P->tabs / sizeof *P->tabs)) return -1;
                 HuffTable *t = malloc(sizeof *t);
                 P->tabs[P->ntabs++] = t;

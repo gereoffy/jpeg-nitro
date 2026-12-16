@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 A'rpi - part of jpeg-nitro (https://github.com/gereoffy/jpeg-nitro)
-// jpeg_markers.h (internal): walking a JPEG stream's marker segments, and reading its frame header - shared by nitrojpeg, nitrodng (lossless
-// JPEG), nitrodicom and the macOS viewer. As forgiving as nitrojpeg always was (show what can be decoded): bytes
-// between segments that are not a marker are skipped, fill bytes (0xFF) too; SOI, TEM and RST0..7 carry no length
-// and are passed over. Header-only.
+// jpeg_markers.h (internal): walking a JPEG stream's marker segments, and reading its frame header and Huffman
+// tables - shared by nitrojpeg, nitrodng (lossless JPEG), nitrodicom and the macOS viewer. As forgiving as
+// nitrojpeg always was (show what can be decoded): bytes between segments that are not a marker are skipped, fill
+// bytes (0xFF) too; SOI, TEM and RST0..7 carry no length and are passed over. Header-only.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -65,4 +65,15 @@ static inline int jpeg_sof(const uint8_t *seg, size_t sl, JpegSof *f) {
     f->ncomp = seg[5];
     f->comp = seg + 6;
     return sl < 6 + 3 * (size_t)f->ncomp ? 1 : 0;
+}
+
+// One table of a DHT segment (jw_next's *seg, *sl), at q: its class (*tc: 0 DC, 1 AC) and id (*th), the code
+// counts per length (bits[1..16]) and their total (*n; the values follow at q + 17). -1 if not a valid one.
+static inline int jpeg_dht_table(const uint8_t *seg, size_t sl, size_t q, int *tc, int *th, uint8_t bits[17], int *n) {
+    *tc = seg[q] >> 4;
+    *th = seg[q] & 15;
+    *n = 0;
+    bits[0] = 0;
+    for (int l = 1; l <= 16; l++) { bits[l] = seg[q + l]; *n += bits[l]; }
+    return *th > 3 || *tc > 1 || q + 17 + (size_t)*n > sl ? -1 : 0;
 }
