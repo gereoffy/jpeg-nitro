@@ -20,11 +20,6 @@
 // ---------------------------------------------------------------------------
 // TIFF structure (tiff.h)
 
-static uint32_t first(const Tiff *t, Entry e, uint32_t def) { return e.found && e.count ? tiff_u32(t, e, 0) : def; }
-static uint32_t get(const Tiff *t, uint32_t ifd, unsigned want, uint32_t def) {   // the first value, or def
-    return first(t, tag(t, ifd, want), def);
-}
-
 int nt_read_info(const uint8_t *data, size_t len, nt_info *in, int page) {
     memset(in, 0, sizeof *in);
     Tiff t;
@@ -40,7 +35,7 @@ int nt_read_info(const uint8_t *data, size_t len, nt_info *in, int page) {
         for (int k = 0; k < ns && !again; k++) again = seen[k] == d;
         if (again) break;
         seen[ns++] = d;
-        if (get(&t, d, 254, 0) & 1) continue;
+        if (tiff_get(&t, d, 254, 0) & 1) continue;
         if (!n || n <= page) want = d;
         n++;
     }
@@ -48,24 +43,24 @@ int nt_read_info(const uint8_t *data, size_t len, nt_info *in, int page) {
     ifd = want;
     in->pages = n;
     in->page = page <= 0 ? 0 : page < n ? page : n - 1;
-    int w = (int)get(&t, ifd, 256, 0), h = (int)get(&t, ifd, 257, 0);
+    int w = (int)tiff_get(&t, ifd, 256, 0), h = (int)tiff_get(&t, ifd, 257, 0);
     if (w <= 0 || h <= 0 || w > 1 << 20 || h > 1 << 20) return -1;
     in->width = w;
     in->height = h;
     in->le = t.le;
-    uint32_t o = get(&t, ifd, 274, 1);
+    uint32_t o = tiff_get(&t, ifd, 274, 1);
     in->orientation = o >= 1 && o <= 8 ? (int)o : 1;
     Entry icc = tag(&t, ifd, 34675);
     if (icc.found && (icc.type == 7 || icc.type == 1) && icc.count >= 128) {
         in->icc = data + icc.pos;
         in->icc_len = icc.count;
     }
-    int spp = (int)get(&t, ifd, 277, 1), comp = (int)get(&t, ifd, 259, 1);
+    int spp = (int)tiff_get(&t, ifd, 277, 1), comp = (int)tiff_get(&t, ifd, 259, 1);
     Entry bs = tag(&t, ifd, 258);
     int bps = bs.found ? (int)tiff_u32(&t, bs, 0) : 1;
     for (uint32_t k = 1; bs.found && k < bs.count && k < (uint32_t)spp; k++)
         if ((int)tiff_u32(&t, bs, k) != bps) return -1;   // (mixed sample sizes)
-    int phot = (int)get(&t, ifd, 262, spp >= 3 ? 2 : 1);
+    int phot = (int)tiff_get(&t, ifd, 262, spp >= 3 ? 2 : 1);
     int color = phot == 2 || phot == 6 ? 3 : phot == 5 ? 4 : 1;
     if (spp < color || spp > 8) return -1;
     in->bps = bps;
@@ -73,12 +68,12 @@ int nt_read_info(const uint8_t *data, size_t len, nt_info *in, int page) {
     in->color = color;
     in->photometric = phot;
     in->compression = comp;
-    in->predictor = (int)get(&t, ifd, 317, 1);
-    in->planar = (int)get(&t, ifd, 284, 1);
-    in->fillorder = (int)get(&t, ifd, 266, 1);
-    in->t4options = (int)get(&t, ifd, comp == 3 ? 292 : 293, 0);
+    in->predictor = (int)tiff_get(&t, ifd, 317, 1);
+    in->planar = (int)tiff_get(&t, ifd, 284, 1);
+    in->fillorder = (int)tiff_get(&t, ifd, 266, 1);
+    in->t4options = (int)tiff_get(&t, ifd, comp == 3 ? 292 : 293, 0);
     if (spp > color) {
-        uint32_t es = get(&t, ifd, 338, 0);
+        uint32_t es = tiff_get(&t, ifd, 338, 0);
         in->alpha = es == 1 || es == 2 ? (int)es : 0;   // (0: an extra channel, not transparency)
     }
     // what is decoded
@@ -90,9 +85,9 @@ int nt_read_info(const uint8_t *data, size_t len, nt_info *in, int page) {
         if (in->planar == 2 && phot == 6) return -1;   // (Y Cb Cr in planes of their own: not seen)
         Entry jt = tag(&t, ifd, 347);
         if (jt.found && (jt.type == 7 || jt.type == 1) && jt.count >= 4) in->jtab_pos = jt.pos, in->jtab_len = jt.count;
-        uint32_t jo = get(&t, ifd, 513, 0);
+        uint32_t jo = tiff_get(&t, ifd, 513, 0);
         if (comp == 6) {   // (the old way: only where JPEGInterchangeFormat points to a whole JPEG, its SOI)
-            uint32_t jl = get(&t, ifd, 514, 0), so = get(&t, ifd, 273, 0);
+            uint32_t jl = tiff_get(&t, ifd, 514, 0), so = tiff_get(&t, ifd, 273, 0);
 #define SOI_AT(o) ((o) && (uint64_t)(o) + 2 <= len && data[o] == 0xFF && data[(o) + 1] == 0xD8)
             if (!SOI_AT(jo) && SOI_AT(so)) jo = so, jl = 0;   // (some writers: it points a few bytes in, the strip at the SOI)
             if (!SOI_AT(jo)) return -1;
@@ -118,7 +113,7 @@ int nt_read_info(const uint8_t *data, size_t len, nt_info *in, int page) {
         in->cmap_pos = cm.pos;
     } else if (phot == 2 || phot == 5) {
         if (bps != 8 && bps != 16) return -1;
-        if (phot == 5 && get(&t, ifd, 332, 1) != 1) return -1;   // (InkSet: CMYK)
+        if (phot == 5 && tiff_get(&t, ifd, 332, 1) != 1) return -1;   // (InkSet: CMYK)
     } else {
         return -1;   // YCbCr, CIELab ...
     }
@@ -128,7 +123,7 @@ int nt_read_info(const uint8_t *data, size_t len, nt_info *in, int page) {
     // strips or tiles
     Entry offs, cnts;
     if (tag(&t, ifd, 322).found) {
-        int tw = (int)get(&t, ifd, 322, 0), th = (int)get(&t, ifd, 323, 0);
+        int tw = (int)tiff_get(&t, ifd, 322, 0), th = (int)tiff_get(&t, ifd, 323, 0);
         if (tw <= 0 || th <= 0 || tw > 1 << 16 || th > 1 << 16) return -1;
         in->tiled = 1;
         in->cw = tw;
@@ -138,7 +133,7 @@ int nt_read_info(const uint8_t *data, size_t len, nt_info *in, int page) {
         offs = tag(&t, ifd, 324);
         cnts = tag(&t, ifd, 325);
     } else {
-        uint32_t rps = get(&t, ifd, 278, (uint32_t)h);
+        uint32_t rps = tiff_get(&t, ifd, 278, (uint32_t)h);
         in->cw = w;
         in->ch = rps && rps < (uint32_t)h ? (int)rps : h;
         in->across = 1;
@@ -165,8 +160,8 @@ int nt_read_info(const uint8_t *data, size_t len, nt_info *in, int page) {
 
 int nt_dir_size(const uint8_t *dir, size_t n, int le, int *width, int *height, int *orientation) {
     Tiff t = {dir, n, le};   // (the directory itself: at 0)
-    int w = (int)first(&t, tiff_dir_entry(&t, 0, 256), 0), h = (int)first(&t, tiff_dir_entry(&t, 0, 257), 0);
-    uint32_t v = first(&t, tiff_dir_entry(&t, 0, 274), 1);
+    int w = (int)tiff_first(&t, tiff_dir_entry(&t, 0, 256), 0), h = (int)tiff_first(&t, tiff_dir_entry(&t, 0, 257), 0);
+    uint32_t v = tiff_first(&t, tiff_dir_entry(&t, 0, 274), 1);
     int o = v >= 1 && v <= 8 ? (int)v : 1;
     if (w <= 0 || h <= 0) return -1;
     *width = w;

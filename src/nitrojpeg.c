@@ -448,19 +448,9 @@ static int parse(const uint8_t *d, size_t len, Jpeg *j, int tables, int cs) {
     }
 }
 
-// The first value (SHORT or LONG) of a tag in a TIFF directory, 0 if the tag is missing; *count
-// (if wanted) its number of values, *where the offset of its value(s).
-static uint32_t tiff_tag(const Tiff *t, uint32_t ifd, unsigned want, uint32_t *count, uint32_t *where) {
-    Entry e = tag(t, ifd, want);
-    if (!e.found) return 0;
-    if (count) *count = e.count;
-    if (where) *where = e.pos;
-    return tiff_u32(t, e, 0);
-}
-
 // The JPEG (JPEGInterchangeFormat / Length) of a directory: the bigger one wins
 static void tiff_jpeg(const Tiff *t, uint32_t ifd, uint32_t *best_off, uint32_t *best_len) {
-    uint32_t off = tiff_tag(t, ifd, 0x201, NULL, NULL), cnt = tiff_tag(t, ifd, 0x202, NULL, NULL);
+    uint32_t off = tiff_get(t, ifd, 0x201, 0), cnt = tiff_get(t, ifd, 0x202, 0);
     if (!off || cnt < 4 || cnt <= *best_len) return;
     if (off < t->len - 2 && !(t->d[off] == 0xFF && t->d[off + 1] == 0xD8)) return;   // (beyond a header: unchecked)
     *best_off = off;
@@ -482,7 +472,7 @@ int nj_find_embedded(const uint8_t *data, size_t len, size_t *offset, size_t *si
         // Panasonic RW2 (nitrodng develops raw formats 4 - 8, this is for the others): the camera's
         // JPEG (1920 pixels wide) is IFD0's tag 0x2E
         Tiff t = {data, len, 1};
-        uint32_t ifd0 = t32(&t, 4), orient = tiff_tag(&t, ifd0, 0x112, NULL, NULL);
+        uint32_t ifd0 = t32(&t, 4), orient = tiff_get(&t, ifd0, 0x112, 0);
         Entry e = tag(&t, ifd0, 0x2E);   // (it may lie beyond a header)
         if (e.type != 7 || e.count < 4 || (e.pos < len - 2 && !(data[e.pos] == 0xFF && data[e.pos + 1] == 0xD8))) return -1;
         *offset = e.pos;
@@ -495,26 +485,26 @@ int nj_find_embedded(const uint8_t *data, size_t len, size_t *offset, size_t *si
     if (len < 16 || tiff_open(data, len, &t, &ifd0)) return -1;
     if (data[8] == 'C' && data[9] == 'R') {
         // Canon CR2: the JPEG is IFD0's strip (StripOffsets / StripByteCounts)
-        off = tiff_tag(&t, ifd0, 0x111, NULL, NULL);
-        cnt = tiff_tag(&t, ifd0, 0x117, NULL, NULL);
+        off = tiff_get(&t, ifd0, 0x111, 0);
+        cnt = tiff_get(&t, ifd0, 0x117, 0);
         if (!off || cnt < 4 || off > len - 2 || data[off] != 0xFF || data[off + 1] != 0xD8) return -1;
     } else {
         // other raw files (Nikon NEF ...): IFD0 is a reduced image (NewSubfileType 1), the camera's
         // JPEGs are in it, the next directories or the SubIFDs; the biggest is the full-size one
-        if (tiff_tag(&t, ifd0, 0xFE, NULL, NULL) != 1) return -1;
+        if (tiff_get(&t, ifd0, 0xFE, 0) != 1) return -1;
         uint32_t ifd = ifd0;
         for (int k = 0; k < 4 && ifd; k++) {
             tiff_jpeg(&t, ifd, &off, &cnt);
-            uint32_t n = 0, where = 0;
-            if (tiff_tag(&t, ifd, 0x14A, &n, &where))   // SubIFDs
-                for (uint32_t i = 0; i < n && i < 8; i++) tiff_jpeg(&t, t32(&t, where + 4 * (size_t)i), &off, &cnt);
+            Entry sub = tag(&t, ifd, 0x14A);   // SubIFDs
+            if (tiff_first(&t, sub, 0))
+                for (uint32_t i = 0; i < sub.count && i < 8; i++) tiff_jpeg(&t, t32(&t, sub.pos + 4 * (size_t)i), &off, &cnt);
             ifd = tiff_next_ifd(&t, ifd);
         }
         if (!off || cnt < 4) return -1;   // (off may lie beyond a header-only len)
     }
     // (it is sRGB even when a Canon is set to Adobe RGB: compared with the raw data, the
     // previews of such files look like those of sRGB ones only when shown as sRGB)
-    uint32_t orient = tiff_tag(&t, ifd0, 0x112, NULL, NULL);
+    uint32_t orient = tiff_get(&t, ifd0, 0x112, 0);
     *offset = off;
     *size = cnt;
     *orientation = orient >= 1 && orient <= 8 ? (int)orient : 1;

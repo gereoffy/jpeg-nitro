@@ -86,6 +86,12 @@ static inline uint32_t tiff_u32(const Tiff *t, Entry e, uint32_t k) {
     }
 }
 
+// the first value of an entry (BYTE / SHORT / LONG / IFD), def if it has none
+static inline uint32_t tiff_first(const Tiff *t, Entry e, uint32_t def) { return e.found && e.count ? tiff_u32(t, e, 0) : def; }
+
+// the first value of tag `want` in the directory at ifd (tag, tiff_first), def if it is not there
+static inline uint32_t tiff_get(const Tiff *t, uint32_t ifd, unsigned want, uint32_t def) { return tiff_first(t, tag(t, ifd, want), def); }
+
 // the k-th value of an entry as a number: integers, rationals and floats
 static inline double tiff_val(const Tiff *t, Entry e, uint32_t k) {
     if (!e.found || k >= e.count) return 0;
@@ -129,6 +135,6 @@ static inline int tiff_orientation(const uint8_t *p, size_t n) {
     Tiff t;
     uint32_t ifd0;
     if (tiff_open(p, n, &t, &ifd0)) return 1;
-    uint32_t o = tiff_u32(&t, tag(&t, ifd0, 0x112), 0);
+    uint32_t o = tiff_get(&t, ifd0, 0x112, 1);
     return o >= 1 && o <= 8 ? (int)o : 1;
 }

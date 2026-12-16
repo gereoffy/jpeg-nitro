@@ -137,7 +137,7 @@ static int rw2_info(const uint8_t *data, size_t len, ndng_info *in) {
     if (fmt >= 5 && fmt <= 7 && in->raw_w % np) return -1;
     if (fmt == 8 && pana8_check(&t, ifd0, in)) return -1;
     in->pana_fmt = fmt;
-    in->raw_off = (uint32_t)tiff_u32(&t, tag(&t, ifd0, 0x118), 0);
+    in->raw_off = tiff_get(&t, ifd0, 0x118, 0);
     if (!in->raw_off || in->raw_off >= len) return -1;
     in->area[0] = V(0x04);   // the sensor's borders: top, left, bottom, right
     in->area[1] = V(0x05);
@@ -213,7 +213,7 @@ static uint8_t *sony_sr2(const Tiff *t, uint32_t ifd0, size_t *n, uint32_t *ifd)
 // little-endian) and of the older ones (32767, 12 bits packed: the A900's). Not the A100 - A350's ARW 1 (32767,
 // Huffman-coded) or the lossless ones (JPEG tiles).
 static int arw_info(Tiff t, uint32_t ifd0, ndng_info *in) {
-    uint32_t sub = tiff_u32(&t, tag(&t, ifd0, 0x14A), 0);
+    uint32_t sub = tiff_get(&t, ifd0, 0x14A, 0);
     Entry make = tag(&t, ifd0, 0x10F), so = tag(&t, sub, 0x111), sc = tag(&t, sub, 0x117), knee = tag(&t, sub, 0x7010);
     if (!make.found || make.count < 4 || memcmp(t.d + make.pos, "SONY", 4) || !sub) return -1;
     #define V(TAG) ival(&t, tag(&t, sub, TAG), 0)
