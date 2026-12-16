@@ -2168,17 +2168,13 @@ static int prog_layout(Prog *P) {
                 int refine = (s->Ss && s->Ah) || (e->Ss && e->Ah);
                 if (share && (refine || (e->Ss <= s->Se && s->Ss <= e->Se))) s->deps |= 1ULL << t;
             }
-            // the entropy-coded data: up to the first marker other than RST
-            size_t p = pos + L, end = len;
-            while (p + 1 < len) {
-                const uint8_t *f = memchr(d + p, 0xFF, len - 1 - p);
-                if (!f) break;
-                size_t i = (size_t)(f - d);
-                uint8_t nb2 = d[i + 1];
-                if (nb2 == 0 || (nb2 >= 0xD0 && nb2 <= 0xD7)) p = i + 2;
-                else if (nb2 == 0xFF) p = i + 1;
-                else { end = i; break; }
-            }
+            // the entropy-coded data: up to the first marker other than RST (scan_chunk on all the rest)
+            ScanChunk c = {.a = pos + L, .b = len};
+            scan_chunk(d, len, pos + L, &c);
+#ifdef NJ_REFERENCE
+            free(c.rst);
+#endif
+            size_t end = c.end == SIZE_MAX ? len : c.end;
             s->raw0 = pos + L;
             s->raw1 = end;
             P->nscan++;
