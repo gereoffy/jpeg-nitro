@@ -329,6 +329,15 @@ static size_t plane_layout(NvImage *img, int n, const int *pw, const int *ph, si
     return total;
 }
 
+// a buffer for planes of pw x ph in plane_layout's layout (*total: its size), planes[] pointing at them
+static uint8_t *yuv_buffer(const NvDecoder *dec, NvImage *img, int n, const int *pw, const int *ph, size_t *cap, size_t *total,
+                           uint8_t *planes[3]) {
+    *total = plane_layout(img, n, pw, ph, dec->align);
+    uint8_t *b = dec->get(*total, cap, dec->ctx);
+    for (int c = 0; b && c < 3; c++) planes[c] = b + img->offset[c];
+    return b;
+}
+
 // a buffer for a BGRA image of w x h (img describes it)
 static uint8_t *bgra_buffer(const NvDecoder *dec, NvImage *img, int w, int h, size_t *cap) {
     size_t pitch = align_up((size_t)w * 4, dec->align);
@@ -479,11 +488,10 @@ int nv_decode(uint8_t *data, size_t *len, int raw_orientation, int raw_read, con
         } else if (fi.width > mt || fi.height > mt) {
             img->error = "Unsupported JPEG (too large)";
         } else {
-            total = plane_layout(img, fi.ncomp, fi.plane_w, fi.plane_h, dec->align);
-            b = dec->get(total, cap, dec->ctx);
+            uint8_t *planes[3];
+            b = yuv_buffer(dec, img, fi.ncomp, fi.plane_w, fi.plane_h, cap, &total, planes);
             nj_stats st;
             if (b) {
-                uint8_t *planes[3] = {b + img->offset[0], b + img->offset[1], b + img->offset[2]};
                 if (!nj_decode_planes(data, n, &fi, planes, img->pitch, dec->threads, &st)) {
                     img->kind = NV_YUV;
                     img->width = fi.width;
@@ -515,10 +523,9 @@ int nv_decode(uint8_t *data, size_t *len, int raw_orientation, int raw_read, con
         } else if (hi.plane_w[0] > mt || hi.plane_h[0] > mt) {
             img->error = "Unsupported HEIC (too large)";
         } else {
-            total = plane_layout(img, 3, hi.plane_w, hi.plane_h, dec->align);
-            b = dec->get(total, cap, dec->ctx);
+            uint8_t *planes[3];
+            b = yuv_buffer(dec, img, 3, hi.plane_w, hi.plane_h, cap, &total, planes);
             if (b) {
-                uint8_t *planes[3] = {b + img->offset[0], b + img->offset[1], b + img->offset[2]};
                 if (!nh_decode_planes(data, n, &hi, planes, img->pitch, dec->threads)) {
                     yuv420(img, hi.width, hi.height, total);   // (full range BT.601 4:2:0, as a JPEG)
                     img->orientation = hi.orientation;
@@ -561,10 +568,9 @@ int nv_decode(uint8_t *data, size_t *len, int raw_orientation, int raw_read, con
         } else if (wi.plane_w[0] > mt || wi.plane_h[0] > mt) {
             img->error = "Unsupported WebP (too large)";
         } else {
-            total = plane_layout(img, 3, wi.plane_w, wi.plane_h, dec->align);
-            b = dec->get(total, cap, dec->ctx);
+            uint8_t *planes[3];
+            b = yuv_buffer(dec, img, 3, wi.plane_w, wi.plane_h, cap, &total, planes);
             if (b) {
-                uint8_t *planes[3] = {b + img->offset[0], b + img->offset[1], b + img->offset[2]};
                 if (!nw_decode_planes(data, n, &wi, planes, img->pitch, dec->threads)) {
                     yuv420(img, wi.width, wi.height, total);   // (limited range BT.601 4:2:0)
                     img->limited = 1;
