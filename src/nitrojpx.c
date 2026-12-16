@@ -1622,7 +1622,7 @@ static int boxes(Jpx *j, const uint8_t *p, size_t len, const uint8_t **stream, s
             else if (d[0] == 2 && size >= 3 + 128 && !j->colorspace) {
                 j->icc = d + 3; j->icc_len = size - 3;
                 unsigned cs = be32(d + 3 + 16); // ICC's data colour space; like nitropdf's ICC alternate
-                j->colorspace = cs == 0x47524159 ? NJPX_GRAY : cs == 0x52474220 ? NJPX_SRGB : cs == 0x434d594b ? NJPX_CMYK : 0;
+                j->colorspace = cs == 0x47524159 ? NJPX_GRAY : cs == 0x52474220 ? NJPX_SRGB : cs == 0x434d594b ? NJPX_CMYK : NJPX_UNKNOWN;
             }
         } else if (header && type == 0x70636c72) { if (j->palette) return -1; j->palette = d; j->plen = size; }
         else if (header && type == 0x636d6170) { if (j->cmap) return -1; j->cmap = d; j->mlen = size; }
