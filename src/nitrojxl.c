@@ -3551,6 +3551,9 @@ static int modular_group(Frame *f, Br *br, int x0, int y0, int xs, int ys, int m
 // An incomplete LF group: last usable data before the error.
 enum { LF_NOT_READ = 1, LF_COLOR_ONLY, LF_CHANNELS_READ };
 
+// The XYB channels X, Y, B are coded as Y, X, B (VarDCT's LF and HF, a Modular XYB image): c's place in the other order.
+static inline int xy_swap(int c) { return c < 2 ? c ^ 1 : c; }
+
 // An LF group's 8x8 blocks: bxs x bys of them from bx0, by0.
 static void lf_rect(const FrameHeader *h, int lfg, int *bx0, int *by0, int *bxs, int *bys) {
     *bx0 = lfg % h->lfgx * h->gdim, *by0 = lfg / h->lfgx * h->gdim;
@@ -3571,7 +3574,7 @@ static int lf_group(Frame *f, int lfg, int *progress) {
         Modular g;
         TRY(modular_alloc(&g, 3, f->m->bits));
         for (int c = 0; c < 3; c++) {
-            Chan *ch = &g.ch[c < 2 ? c ^ 1 : c];
+            Chan *ch = &g.ch[xy_swap(c)];
             ch->w = bxs >> h->hs[c]; ch->h = bys >> h->vs[c];
         }
         int e = modular_image(br, &g, &f->gtree, 1 + (uint32_t)lfg);
@@ -3582,7 +3585,7 @@ static int lf_group(Frame *f, int lfg, int *progress) {
         float kx = f->base_x + f->xfac_lf / (float)f->color_factor, kb = f->base_b + f->bfac_lf / (float)f->color_factor;
         int is444 = !h->maxhs && !h->maxvs;
         for (int c = 0; c < 3; c++) {
-            const Chan *ch = &g.ch[c < 2 ? c ^ 1 : c];
+            const Chan *ch = &g.ch[xy_swap(c)];
             for (int y = 0; y < ch->h; y++) {
                 float *row = f->lf[c] + (size_t)((by0 >> h->vs[c]) + y) * h->bw + (bx0 >> h->hs[c]);
                 const int32_t *in = ch->p + (size_t)y * ch->w;
@@ -3897,15 +3900,14 @@ static inline __attribute__((always_inline)) int hf_coefficients(Frame *f, Br *b
             int cbx = 1 << (d->log_cols - 3), cby = 1 << (d->log_rows - 3);
             int qfidx = 0;
             for (int t = 0; t < f->nqfthr; t++) qfidx += (uint32_t)f->qf[bo] > f->qfthr[t];
-            static const int YXB[3] = {1, 0, 2};
             for (int ci = 0; ci < 3 && !e; ci++) {
-                int c = YXB[ci];
+                int c = xy_swap(ci);
                 int sbx = bx >> h->hs[c], sby = by >> h->vs[c];
                 if (sbx << h->hs[c] != bx || sby << h->vs[c] != by) continue;
                 int stride = gbxs;
                 int32_t *nzr = gb->nz[c] + (size_t)sby * stride;
                 int pred = sbx ? (sby ? (nzr[sbx - stride] + nzr[sbx - 1] + 1) >> 1 : nzr[sbx - 1]) : (sby ? nzr[sbx - stride] : 32);
-                int bctx = f->bctx[(((c < 2 ? c ^ 1 : 2) * NUM_ORDERS + d->order) * (f->nqfthr + 1) + qfidx) * f->ndcctx + f->lfidx[bo]];
+                int bctx = f->bctx[((xy_swap(c) * NUM_ORDERS + d->order) * (f->nqfthr + 1) + qfidx) * f->ndcctx + f->lfidx[bo]];
                 int nzctx = ctxoff + (pred < 8 ? pred : 4 + pred / 2) * f->nbctx + bctx;
                 uint32_t nz = HF_READ(nzctx);
                 if (nz > (uint32_t)(size - cb)) { e = ERR_INVALID; break; }
@@ -3969,8 +3971,7 @@ static void hf_reconstruct(Frame *f, int gbx0, int gby0, int gbxs, int gbys, con
             float kb = f->base_b + f->ytob[tile] / (float)f->color_factor;
             const float *dq = f->dqinv[d->param];
             for (int ci = 0; ci < 3; ci++) {
-                static const int YXB[3] = {1, 0, 2};
-                int c = YXB[ci];
+                int c = xy_swap(ci);
                 int sbx = abx >> h->hs[c], sby = aby >> h->vs[c];
                 int aligned = sbx << h->hs[c] == abx && sby << h->vs[c] == aby;
                 if (!aligned && c != 1) continue;
@@ -4525,7 +4526,7 @@ static void load_row(const Frame *f, int c, int y, int x0, int x1, float *dst) {
         }
         return;
     }
-    int ci = f->nb_color == 1 ? 0 : (m->xyb && c < 2 ? c ^ 1 : c);
+    int ci = f->nb_color == 1 ? 0 : m->xyb ? xy_swap(c) : c;
     const Chan *ch = &f->gm.ch[ci];
     const int32_t *in = ch->p + (size_t)y * ch->w;
     if (m->xyb) {
