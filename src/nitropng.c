@@ -30,6 +30,26 @@
 // ---------------------------------------------------------------------------
 // PNG container
 
+typedef struct {
+    const uint8_t *type, *data;   // its 4-byte type, its data
+    uint32_t n;                   // the data's bytes
+} PngChunk;
+
+// The chunk at *at (the first: 8, after the signature): 1, *c, and *at moved past it; 0 at IEND or the end of the
+// data; -1 if the chunk runs past the data.
+static int next_chunk(const uint8_t *d, size_t len, size_t *at, PngChunk *c) {
+    size_t i = *at;
+    if (i + 12 > len) return 0;
+    uint32_t n = be32(d + i);
+    if (n > len - i - 12) return -1;
+    if (!memcmp(d + i + 4, "IEND", 4)) return 0;
+    c->type = d + i + 4;
+    c->data = d + i + 8;
+    c->n = n;
+    *at = i + 12 + (size_t)n;
+    return 1;
+}
+
 int np_read_info(const uint8_t *d, size_t len, np_info *fi) {
     memset(fi, 0, sizeof *fi);
     if (len < 33 || memcmp(d, "\x89PNG\r\n\x1a\n", 8) || memcmp(d + 12, "IHDR", 4) || be32(d + 8) != 13) return -1;
@@ -47,16 +67,14 @@ int np_read_info(const uint8_t *d, size_t len, np_info *fi) {
     fi->bpp = bits >= 8 ? bits / 8 : 1;
     fi->orientation = 1;
     int image = 0;   // (past the first IDAT: only eXIf, which some writers put after the image data)
-    for (size_t i = 8; i + 12 <= len;) {
-        uint32_t n = be32(d + i);
-        if (n > len - i - 12) break;
-        if (!memcmp(d + i + 4, "IEND", 4)) break;
-        if (!memcmp(d + i + 4, "IDAT", 4)) image = 1;
-        if (!memcmp(d + i + 4, "eXIf", 4)) fi->orientation = tiff_orientation(d + i + 8, n);
-        if (!image && !memcmp(d + i + 4, "iCCP", 4)) fi->has_icc = 1;
-        if (!image && !memcmp(d + i + 4, "PLTE", 4)) { fi->plte_pos = (uint32_t)(i + 8); fi->plte_n = n / 3; }
-        if (!image && !memcmp(d + i + 4, "tRNS", 4)) { fi->trns_pos = (uint32_t)(i + 8); fi->trns_n = n; }
-        i += 12 + (size_t)n;
+    PngChunk c;
+    for (size_t at = 8; next_chunk(d, len, &at, &c) > 0;) {
+        uint32_t pos = (uint32_t)(c.data - d);
+        if (!memcmp(c.type, "IDAT", 4)) image = 1;
+        if (!memcmp(c.type, "eXIf", 4)) fi->orientation = tiff_orientation(c.data, c.n);
+        if (!image && !memcmp(c.type, "iCCP", 4)) fi->has_icc = 1;
+        if (!image && !memcmp(c.type, "PLTE", 4)) { fi->plte_pos = pos; fi->plte_n = c.n / 3; }
+        if (!image && !memcmp(c.type, "tRNS", 4)) { fi->trns_pos = pos; fi->trns_n = c.n; }
     }
     int bd = fi->bit_depth, ct = fi->color_type, sane = fi->channels > 0 && fi->interlace == 0 &&
                                                        fi->width < (1 << 24) && fi->height < (1 << 24);
@@ -69,23 +87,17 @@ int np_read_info(const uint8_t *d, size_t len, np_info *fi) {
 
 // Concatenates the IDAT chunks (the zlib stream), with IN_PAD zero bytes after it.
 static uint8_t *gather_idat(const uint8_t *d, size_t len, size_t *zlen) {
-    size_t total = 0;
-    for (size_t i = 8; i + 12 <= len;) {
-        uint32_t n = be32(d + i);
-        if (n > len - i - 12) return NULL;
-        if (!memcmp(d + i + 4, "IDAT", 4)) total += n;
-        if (!memcmp(d + i + 4, "IEND", 4)) break;
-        i += 12 + (size_t)n;
-    }
+    size_t total = 0, at = 8;
+    PngChunk c;
+    int r;
+    while ((r = next_chunk(d, len, &at, &c)) > 0)
+        if (!memcmp(c.type, "IDAT", 4)) total += c.n;
+    if (r < 0) return NULL;
     uint8_t *z = malloc(total + IN_PAD);
     if (!z) return NULL;
     size_t k = 0;
-    for (size_t i = 8; i + 12 <= len;) {
-        uint32_t n = be32(d + i);
-        if (!memcmp(d + i + 4, "IDAT", 4)) { memcpy(z + k, d + i + 8, n); k += n; }
-        if (!memcmp(d + i + 4, "IEND", 4)) break;
-        i += 12 + (size_t)n;
-    }
+    for (at = 8; next_chunk(d, len, &at, &c) > 0;)
+        if (!memcmp(c.type, "IDAT", 4)) { memcpy(z + k, c.data, c.n); k += c.n; }
     memset(z + k, 0, IN_PAD);
     *zlen = k;
     return z;
