@@ -1394,6 +1394,12 @@ static int component_wavelet(Jpx *j, Component *tc, const Coding *co, int parall
     return error ? -1 : 0;
 }
 
+// A sample moved up by its bias (as v), as a 16-bit output value 0 .. max.
+static inline __attribute__((always_inline)) uint16_t out_i(int64_t v, int64_t max) { return (uint16_t)(v <= 0 ? 0 : v >= max ? max : v); }
+static inline __attribute__((always_inline)) uint16_t out_f(float v, float max) {
+    return (uint16_t)(v <= 0 ? 0 : v >= max ? max : floorf(v + 0.5f));
+}
+
 // The inverse component transforms (G.2, G.3): the three components' values at a place to R G B, in place.
 static inline __attribute__((always_inline)) void rct_inverse(int64_t *a, int64_t *b, int64_t *c) {
     int64_t y = *a, u = *b, v = *c, g = y - ((u + v) >> 2);
@@ -1499,9 +1505,7 @@ static int tile_decode(Jpx *j, Tile *t) {
                         if (mct) rct_inverse(&r, &gg, &bb);
                         r += ib, gg += ib, bb += ib;
                         uint16_t *q = o + 3 * (size_t)(x - ox);
-                        q[0] = (uint16_t)(r <= 0 ? 0 : r >= im ? im : r);
-                        q[1] = (uint16_t)(gg <= 0 ? 0 : gg >= im ? im : gg);
-                        q[2] = (uint16_t)(bb <= 0 ? 0 : bb >= im ? im : bb);
+                        q[0] = out_i(r, im), q[1] = out_i(gg, im), q[2] = out_i(bb, im);
                     }
                 } else {
                     const float *a = (const float *)pa + row, *b = (const float *)pb + row, *c = (const float *)pc + row;
@@ -1511,9 +1515,7 @@ static int tile_decode(Jpx *j, Tile *t) {
                         r += fb, gg += fb, bb += fb;
                         if (r != r || gg != gg || bb != bb) { __atomic_store_n(err, 1, __ATOMIC_RELAXED); return; }   // (NaN: damaged)
                         uint16_t *q = o + 3 * (size_t)(x - ox);
-                        q[0] = (uint16_t)(r <= 0 ? 0 : r >= fm ? fm : floorf(r + 0.5f));
-                        q[1] = (uint16_t)(gg <= 0 ? 0 : gg >= fm ? fm : floorf(gg + 0.5f));
-                        q[2] = (uint16_t)(bb <= 0 ? 0 : bb >= fm ? fm : floorf(bb + 0.5f));
+                        q[0] = out_f(r, fm), q[1] = out_f(gg, fm), q[2] = out_f(bb, fm);
                     }
                 }
             }
@@ -1574,7 +1576,7 @@ static int tile_decode(Jpx *j, Tile *t) {
                     int64_t ib = (int64_t)bias, im = (int64_t)max;
                     for (int sx = sx0; sx < sx1; sx++) {
                         int64_t v = (int64_t)s[sx - ax] + ib;
-                        o[(size_t)(sx * dx - j->ox0) * nc] = (uint16_t)(v <= 0 ? 0 : v >= im ? im : v);
+                        o[(size_t)(sx * dx - j->ox0) * nc] = out_i(v, im);
                     }
                 } else {
                     const float *s = (const float *)plane + row;
@@ -1582,7 +1584,7 @@ static int tile_decode(Jpx *j, Tile *t) {
                     for (int sx = sx0; sx < sx1; sx++) {
                         float v = s[sx - ax] + fb;
                         if (v != v) { __atomic_store_n(err, 1, __ATOMIC_RELAXED); return; }   // (NaN: a damaged image)
-                        o[(size_t)(sx * dx - j->ox0) * nc] = (uint16_t)(v <= 0 ? 0 : v >= fm ? fm : floorf(v + 0.5f));
+                        o[(size_t)(sx * dx - j->ox0) * nc] = out_f(v, fm);
                     }
                 }
             }
