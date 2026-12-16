@@ -18,7 +18,8 @@
 //
 // 12-bit sequential JPEGs (DICOM's lossy ones): nj_decode_planes16, the same engine with a 12-bit IDCT.
 // Not handled (returns an error, use another decoder): arithmetic, 12-bit progressive,
-// lossless, CMYK/RGB, multi-scan baseline, damaged or cut-off streams.
+// lossless, multi-scan baseline, damaged or cut-off streams. Four components (CMYK / YCCK) and
+// R G B ones are decoded as stored: the caller converts them (nj_info.ncomp, .adobe, .rgb).
 // Progressive files without their last scans (previews) are decoded as they
 // are, without libjpeg's block smoothing.
 // Built with -DNJ_REFERENCE it also contains the old libjpeg-turbo based
