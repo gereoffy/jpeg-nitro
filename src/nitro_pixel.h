@@ -11,3 +11,8 @@
 static inline int nitro_mul255(int c, int a) { return (c * a + 127) / 255; }
 // an int cut to 0 .. 255
 static inline uint8_t nitro_clamp8(int v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }
+// sample i of a row of 1-, 2- or 4-bit samples, the leftmost one in a byte's high bits
+static inline unsigned nitro_bits_at(const uint8_t *row, size_t i, int bits) {
+    size_t bit = i * (size_t)bits;
+    return row[bit >> 3] >> (8 - bits - (int)(bit & 7)) & ((1u << bits) - 1);
+}

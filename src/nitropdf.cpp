@@ -15,7 +15,7 @@
 #include "nitro_num.h"   // (nn_strtod: numbers read the same in every locale)
 #include "nitropdf_glyphs.h"
 #include "nitro_convert.h"   // (nc_jpeg_to_bgra)
-#include "nitro_pixel.h"   // (nitro_mul255)
+#include "nitro_pixel.h"   // (nitro_mul255, nitro_bits_at)
 #include "nitro_cmyk.h"
 #include "nitrojpeg.h"
 #include "nitrojbig2.h"
@@ -995,14 +995,14 @@ bool unpack(const uint8_t *d, size_t len, int W, int H, int n, int bpc, int step
                 unsigned s;
                 if (bpc == 8) s = row[i];
                 else if (bpc == 16) s = (unsigned)row[2 * i] << 8 | row[2 * i + 1];
-                else s = (row[i * bpc / 8] >> (8 - bpc - (i * bpc) % 8)) & maxv;
+                else s = nitro_bits_at(row, i, bpc);
                 if (average && step > 1 && !keepRaw) {
                     uint64_t sum = 0, cnt = 0;
                     for (size_t yy = sy; yy < sy + step && yy < (size_t)H && (yy == sy || (yy + 1) * rowBytes <= len); yy++) {
                         const uint8_t *r2 = yy == sy ? row : d + yy * rowBytes;
                         for (size_t xx = sx; xx < sx + step && xx < (size_t)W; xx++, cnt++) {
                             size_t j = xx * n + c;
-                            sum += bpc == 8 ? r2[j] : bpc == 16 ? (unsigned)r2[2 * j] << 8 | r2[2 * j + 1] : (r2[j * bpc / 8] >> (8 - bpc - (j * bpc) % 8)) & maxv;
+                            sum += bpc == 8 ? r2[j] : bpc == 16 ? (unsigned)r2[2 * j] << 8 | r2[2 * j + 1] : nitro_bits_at(r2, j, bpc);
                         }
                     }
                     o[x * n + c] = (uint8_t)((sum * 255 + cnt * maxv / 2) / (cnt * maxv));

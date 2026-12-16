@@ -3,7 +3,7 @@
 // nitropcx: see nitropcx.h
 #include "nitropcx.h"
 #include "nitro_bytes.h"   // le16
-#include "nitro_pixel.h"   // nitro_mul255
+#include "nitro_pixel.h"   // nitro_mul255, nitro_bits_at
 #include "nitro_os.h"   // parallel loop (a thread pool)
 
 #include <stdlib.h>
@@ -190,10 +190,9 @@ static void convert_row(const npcx_info *in, const uint8_t *r, int wx, const uin
     } else if (bits == 8) {
         for (; x < wx; x++, o += 4) memcpy(o, pal[r[x]], 4);
     } else {   // packed pixels, the leftmost in the high bits; planes: the low bits of the index first
-        int mask = (1 << bits) - 1;
         for (; x < wx; x++, o += 4) {
-            int bit = x * bits, sh = 8 - bits - (bit & 7), v = 0;
-            for (int p = 0; p < P; p++) v |= (r[p * bpl + (bit >> 3)] >> sh & mask) << (p * bits);
+            int v = 0;
+            for (int p = 0; p < P; p++) v |= (int)nitro_bits_at(r + p * bpl, (size_t)x, bits) << (p * bits);
             memcpy(o, pal[v], 4);
         }
     }

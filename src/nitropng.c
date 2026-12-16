@@ -3,7 +3,7 @@
 // nitropng: multi-threaded single-image PNG decoding. See nitropng.h.
 #include "nitropng.h"
 #include "nitro_bytes.h"   // be32
-#include "nitro_pixel.h"   // nitro_mul255
+#include "nitro_pixel.h"   // nitro_mul255, nitro_bits_at
 #include "tiff.h"   // eXIf: the Orientation tag
 
 #include "nitro_os.h"   // parallel loop, clock, CPU count
@@ -1220,7 +1220,7 @@ static void row_bgrx(const np_info *fi, const uint8_t *r, const uint8_t (*pal)[4
             int v;
             if (bd == 16) v = r[2 * x] << 8 | r[2 * x + 1];
             else if (bd == 8) v = r[x];
-            else v = r[x * bd >> 3] >> (8 - bd - (x * bd & 7)) & mask;
+            else v = (int)nitro_bits_at(r, (size_t)x, bd);
             if (fi->color_type == 3) {
                 o[0] = nitro_mul255(pal[v][2], pal[v][3]);
                 o[1] = nitro_mul255(pal[v][1], pal[v][3]);

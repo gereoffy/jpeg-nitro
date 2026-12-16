@@ -2,7 +2,7 @@
 // Copyright (c) 2026 A'rpi - part of jpeg-nitro (https://github.com/gereoffy/jpeg-nitro)
 // nitrotiff: see nitrotiff.h
 #include "nitrotiff.h"
-#include "nitro_pixel.h"   // nitro_mul255
+#include "nitro_pixel.h"   // nitro_mul255, nitro_bits_at
 #include "nitropng.h"   // np_zlib_decompress: Deflate
 #include "nitro_os.h"   // parallel loop (a thread pool)
 #include "tiff.h"       // the TIFF directory (shared with nitrodng, nitrojpeg ...)
@@ -547,10 +547,7 @@ static void convert_row(const nt_info *in, const uint8_t *const *src, int P, con
                 for (size_t i = 0; i < n; i++, at += step) s8[at] = g_lut16[r[2 * i] << 8 | r[2 * i + 1]];
         } else {   // 1 / 2 / 4 bits, one sample per pixel
             int mask = (1 << bps) - 1, scale = in->photometric == 3 ? 1 : 255 / mask;
-            for (int x = 0; x < w; x++) {
-                int bit = x * bps;
-                s8[x] = (uint8_t)((r[bit >> 3] >> (8 - bps - (bit & 7)) & mask) * scale);
-            }
+            for (int x = 0; x < w; x++) s8[x] = (uint8_t)(nitro_bits_at(r, (size_t)x, bps) * scale);
         }
     }
     const uint8_t *s = s8;
