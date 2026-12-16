@@ -1036,11 +1036,13 @@ static int custom_xy(Br *br, float xy[2]) {
     return 0;
 }
 
+// sRGB's white point (D65) and primaries: a colour encoding's defaults, and what one is compared with
+static const float SRGB_WHITE[2] = {0.3127f, 0.3290f};
+static const float SRGB_PRIM[3][2] = {{0.639998686f, 0.330010138f}, {0.300003784f, 0.600003357f}, {0.150002046f, 0.059997204f}};
+
 static void colour_defaults(Meta *m) {   // sRGB
-    static const float SRGB[4][2] = {{0.3127f, 0.3290f}, {0.639998686f, 0.330010138f},
-                                     {0.300003784f, 0.600003357f}, {0.150002046f, 0.059997204f}};
-    memcpy(m->white, SRGB[0], sizeof m->white);
-    memcpy(m->prim, SRGB + 1, sizeof m->prim);
+    memcpy(m->white, SRGB_WHITE, sizeof m->white);
+    memcpy(m->prim, SRGB_PRIM, sizeof m->prim);
     m->want_icc = 0; m->cspace = CS_RGB; m->gamma = 0; m->tf = TF_SRGB;
 }
 
@@ -4257,9 +4259,7 @@ static void colour_init(const Meta *m, Colour *k) {
         return;
     }
     if (m->want_icc || m->cspace == CS_UNKNOWN) { k->mode = 1; return; }
-    static const float SRGB_W[2] = {0.3127f, 0.3290f};
-    static const float SRGB_P[3][2] = {{0.639998686f, 0.330010138f}, {0.300003784f, 0.600003357f}, {0.150002046f, 0.059997204f}};
-    int same_prim = k->grey || (!memcmp(m->prim, SRGB_P, sizeof SRGB_P) && !memcmp(m->white, SRGB_W, sizeof SRGB_W));
+    int same_prim = k->grey || (!memcmp(m->prim, SRGB_PRIM, sizeof SRGB_PRIM) && !memcmp(m->white, SRGB_WHITE, sizeof SRGB_WHITE));
     if (same_prim && !m->gamma && m->tf == TF_SRGB) { k->mode = 1; return; }
     k->mode = 2;
     k->gamma_set = m->gamma != 0;
@@ -4271,7 +4271,7 @@ static void colour_init(const Meta *m, Colour *k) {
         for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) k->mat[i][j] = i == j;
     } else {
         double src[3][3], dst[3][3], dsti[3][3], mm[3][3];
-        int ok = !rgb_to_xyz(m->prim, m->white, src) && !rgb_to_xyz(SRGB_P, SRGB_W, dst) && !mat_inv(dst, dsti);
+        int ok = !rgb_to_xyz(m->prim, m->white, src) && !rgb_to_xyz(SRGB_PRIM, SRGB_WHITE, dst) && !mat_inv(dst, dsti);
         if (ok) mat_mul(dsti, src, mm);
         for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) ok = ok && fabs(mm[i][j]) <= 1000;   // (NaN: not)
         for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++)   // (degenerate primaries, a real gamut's are a few: as sRGB)
@@ -4988,10 +4988,8 @@ int njxl_decode(const uint8_t *data, size_t len, unsigned flags, int format, voi
     }
     if (!e && format == NJXL_SAMPLES16 && (m->exp_bits || m->bits > 16)) e = ERR_UNSUP;
     if (!e && format == NJXL_SAMPLES16 && m->xyb) {   // XYB: back to the image's own encoding, when it is a simple one
-        static const float W[2] = {0.3127f, 0.3290f};
-        static const float P[3][2] = {{0.639998686f, 0.330010138f}, {0.300003784f, 0.600003357f}, {0.150002046f, 0.059997204f}};
-        int prim = m->cspace == CS_GREY || (m->cspace == CS_RGB && !memcmp(m->prim, P, sizeof P));
-        if (m->want_icc || !prim || memcmp(m->white, W, sizeof W) || m->gamma || (m->tf != TF_LINEAR && m->tf != TF_SRGB) ||
+        int prim = m->cspace == CS_GREY || (m->cspace == CS_RGB && !memcmp(m->prim, SRGB_PRIM, sizeof SRGB_PRIM));
+        if (m->want_icc || !prim || memcmp(m->white, SRGB_WHITE, sizeof SRGB_WHITE) || m->gamma || (m->tf != TF_LINEAR && m->tf != TF_SRGB) ||
             m->intensity_target != 255) e = ERR_UNSUP;
     }
     if (!e && m->want_icc) e = read_icc(br, m);
