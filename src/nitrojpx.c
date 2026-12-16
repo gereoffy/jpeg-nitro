@@ -1393,6 +1393,17 @@ static int component_wavelet(Jpx *j, Component *tc, const Coding *co, int parall
     }
     return error ? -1 : 0;
 }
+
+// The inverse component transforms (G.2, G.3): the three components' values at a place to R G B, in place.
+static inline __attribute__((always_inline)) void rct_inverse(int64_t *a, int64_t *b, int64_t *c) {
+    int64_t y = *a, u = *b, v = *c, g = y - ((u + v) >> 2);
+    *a = v + g; *b = g; *c = u + g;
+}
+static inline __attribute__((always_inline)) void ict_inverse(float *a, float *b, float *c) {
+    float y = *a, u = *b, v = *c;
+    *a = y + 1.402f * v; *b = y - 0.34413f * u - 0.71414f * v; *c = y + 1.772f * u;
+}
+
 static int tile_decode(Jpx *j, Tile *t) {
     size_t count = 0, samples = 0;
     for (int c = 0; c < j->nc; c++) {
@@ -1485,7 +1496,7 @@ static int tile_decode(Jpx *j, Tile *t) {
                     const int32_t *a = (const int32_t *)pa + row, *b = (const int32_t *)pb + row, *c = (const int32_t *)pc + row;
                     for (int x = sx0; x < sx1; x++) {
                         int64_t r = a[x - ax], gg = b[x - ax], bb = c[x - ax];
-                        if (mct) { int64_t u = gg, v = bb; gg = r - ((u + v) >> 2); r = v + gg; bb = u + gg; }
+                        if (mct) rct_inverse(&r, &gg, &bb);
                         r += ib, gg += ib, bb += ib;
                         uint16_t *q = o + 3 * (size_t)(x - ox);
                         q[0] = (uint16_t)(r <= 0 ? 0 : r >= im ? im : r);
@@ -1496,7 +1507,7 @@ static int tile_decode(Jpx *j, Tile *t) {
                     const float *a = (const float *)pa + row, *b = (const float *)pb + row, *c = (const float *)pc + row;
                     for (int x = sx0; x < sx1; x++) {
                         float r = a[x - ax], gg = b[x - ax], bb = c[x - ax];
-                        if (mct) { float yy = r, u = gg, v = bb; r = yy + 1.402f * v; gg = yy - 0.34413f * u - 0.71414f * v; bb = yy + 1.772f * u; }
+                        if (mct) ict_inverse(&r, &gg, &bb);
                         r += fb, gg += fb, bb += fb;
                         if (r != r || gg != gg || bb != bb) { __atomic_store_n(err, 1, __ATOMIC_RELAXED); return; }   // (NaN: damaged)
                         uint16_t *q = o + 3 * (size_t)(x - ox);
@@ -1522,10 +1533,14 @@ static int tile_decode(Jpx *j, Tile *t) {
                 size_t o = (size_t)y * stride;
                 if (rev) {
                     int32_t *a = (int32_t *)pa + o, *b = (int32_t *)pb + o, *c = (int32_t *)pc + o;
-                    for (int i = 0; i < rw; i++) { int64_t yy = a[i], u = b[i], v = c[i], g = yy - ((u + v) >> 2); b[i] = (int32_t)g; a[i] = (int32_t)(v + g); c[i] = (int32_t)(u + g); }
+                    for (int i = 0; i < rw; i++) {
+                        int64_t r = a[i], g = b[i], bl = c[i];
+                        rct_inverse(&r, &g, &bl);
+                        a[i] = (int32_t)r; b[i] = (int32_t)g; c[i] = (int32_t)bl;
+                    }
                 } else {
                     float *a = (float *)pa + o, *b = (float *)pb + o, *c = (float *)pc + o;
-                    for (int i = 0; i < rw; i++) { float yy = a[i], u = b[i], v = c[i]; a[i] = yy + 1.402f * v; b[i] = yy - 0.34413f * u - 0.71414f * v; c[i] = yy + 1.772f * u; }
+                    for (int i = 0; i < rw; i++) ict_inverse(a + i, b + i, c + i);
                 }
             }
         };
