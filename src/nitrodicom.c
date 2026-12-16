@@ -712,6 +712,11 @@ static inline int64_t value_of(uint32_t bits, int stored, int is_signed) {
 
 static inline uint8_t clamp8(double v) { return v <= 0 ? 0 : v >= 255 ? 255 : (uint8_t)(v + 0.5); }
 
+// The exposure correction of a colour picture's bytes (gain: 2 to the EV), as a table.
+static void gain_table(uint8_t t[256], double gain) {
+    for (int k = 0; k < 256; k++) t[k] = clamp8(k * gain);
+}
+
 // a lookup table's entry k (of 8 bits each when its data is that short, else 16-bit words)
 static inline uint32_t lut_entry(const uint8_t *d, const ndcm_lut *l, int be, int k) {
     return l->len < 2 * (size_t)l->n ? d[l->pos + (size_t)k] : rd16(d + l->pos + 2 * (size_t)k, be);
@@ -874,8 +879,8 @@ static int show(const uint8_t *d, const ndcm_info *in, const Frame *f, uint8_t *
         }
     }
     int bands = h < 64 ? 1 : h / 32 < 64 ? h / 32 : 64, rgb_shift = stored > 8 ? stored - 8 : 0;
-    uint8_t gain[256];   // the exposure correction of a colour picture's bytes
-    for (int k = 0; k < 256; k++) gain[k] = clamp8(k * S.gain);
+    uint8_t gain[256];
+    gain_table(gain, S.gain);
     const uint8_t *pg = gain;
     const Shade *ps = &S;
     atomic_int failed = 0, *pf = &failed;   // (a pointer: the block copies it; no block runtime needed)
@@ -927,9 +932,8 @@ int ndcm_decode(const uint8_t *d, size_t n, const ndcm_info *in, int frame, uint
     if (frame_get(d, n, in, frame, &f, bgrx, pitch, nthreads)) return -1;
     int rc = f.done ? 0 : show(d, in, &f, bgrx, pitch, nthreads);
     if (f.done && in->ev != 0 && isfinite(in->ev)) {   // (a lossy JPEG in colour: decoded straight into the output)
-        double g = pow(2.0, in->ev);
         uint8_t gain[256];
-        for (int k = 0; k < 256; k++) gain[k] = clamp8(k * g);
+        gain_table(gain, pow(2.0, in->ev));
         for (int y = 0; y < in->height; y++) {
             uint8_t *o = bgrx + (size_t)y * pitch;
             for (int x = 0; x < in->width; x++) o[4 * x] = gain[o[4 * x]], o[4 * x + 1] = gain[o[4 * x + 1]], o[4 * x + 2] = gain[o[4 * x + 2]];
