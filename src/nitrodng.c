@@ -1063,6 +1063,9 @@ static inline Px px_other(float v, float L, float R, float L2, float R2, float U
     return p;
 }
 
+// A linear value as an index of the output curve: 0 .. 2 in steps of 1/4096 (NaN: 0).
+static inline int curve_index(float v) { return !(v > 0) ? 0 : v >= 2 ? 8192 : (int)(v * 4096); }
+
 // One row of n pairs of pixels: demosaiced, converted (m: camera to linear sRGB) and quantised to
 // indices of the output curve: pixel 2k into ie[k], ie[n + k], ie[2n + k] (B, G, R), pixel 2k + 1
 // into io. e / o [0..4] are the five rows around it (even / odd columns); pixel 2k is e[2][k + 1],
@@ -1076,15 +1079,14 @@ static void develop_row(float *const e[5], float *const o[5], int n, int green_e
                       o1[k] + o1[k + 1] + o3[k] + o3[k + 1])
     #define ODD(K) K(o2[k + 1], e2[k + 1], e2[k + 2], o2[k], o2[k + 2], o1[k + 1], o3[k + 1], o0[k + 1], o4[k + 1], \
                      e1[k + 1] + e1[k + 2] + e3[k + 1] + e3[k + 2])
-    #define Q(X) (!((X) > 0) ? 0 : (X) >= 2 ? 8192 : (int)((X) * 4096))   // (NaN: 0)
     #define STORE_PX(P, I) { \
         float r = red_row ? P.x : P.y, g = P.g, b = red_row ? P.y : P.x; \
         float R = m0 * r + m1 * g + m2 * b; \
         float G = m3 * r + m4 * g + m5 * b; \
         float B = m6 * r + m7 * g + m8 * b; \
-        I[k] = (uint16_t)Q(B); \
-        I[n + k] = (uint16_t)Q(G); \
-        I[2 * n + k] = (uint16_t)Q(R); }
+        I[k] = (uint16_t)curve_index(B); \
+        I[n + k] = (uint16_t)curve_index(G); \
+        I[2 * n + k] = (uint16_t)curve_index(R); }
     if (green_even)
         for (int k = 0; k < n; k++) {
             Px pe = EVEN(px_green), po = ODD(px_other);
@@ -1097,7 +1099,6 @@ static void develop_row(float *const e[5], float *const o[5], int n, int green_e
         }
     #undef EVEN
     #undef ODD
-    #undef Q
     #undef STORE_PX
 }
 
@@ -1685,9 +1686,7 @@ int ndng_decode(const uint8_t *data, size_t len, const ndng_info *in, uint8_t *b
                     }
                     float R = pm[0] * c[0] + pm[1] * c[1] + pm[2] * c[2], G = pm[3] * c[0] + pm[4] * c[1] + pm[5] * c[2],
                           B = pm[6] * c[0] + pm[7] * c[1] + pm[8] * c[2];
-                    #define HQ(X) (!((X) > 0) ? 0 : (X) >= 2 ? 8192 : (int)((X) * 4096))   // (as develop_row's Q)
-                    out[x] = plut[HQ(B)] | plut[HQ(G)] << 8 | plut[HQ(R)] << 16 | 0xFF000000u;
-                    #undef HQ
+                    out[x] = plut[curve_index(B)] | plut[curve_index(G)] << 8 | plut[curve_index(R)] << 16 | 0xFF000000u;
                 }
             }
             free(mem);
