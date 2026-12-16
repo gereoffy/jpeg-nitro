@@ -63,6 +63,12 @@ typedef struct {
     int x, y, w, h;       // its place in the raw image
 } PanaStrip;
 
+// Format 8's strips (tags 0x42 x 0x43): 1 .. 256 of them, 0 if the tags say more (or none).
+static int pana8_nstrips(const Tiff *t, uint32_t ifd) {
+    int64_t n = (int64_t)tag_int(t, ifd, 0x42) * tag_int(t, ifd, 0x43);
+    return n >= 1 && n <= 256 ? (int)n : 0;
+}
+
 static int pana8_strip(const Tiff *t, uint32_t ifd, uint32_t k, PanaStrip *s) {
     uint32_t xy, w, h;
     if (pana_vec(t, ifd, 0x44, 4, k, &s->off) || pana_vec(t, ifd, 0x45, 4, k, &xy) || pana_vec(t, ifd, 0x46, 4, k, &s->bits) ||
@@ -109,8 +115,8 @@ static int pana8_check(const Tiff *t, uint32_t ifd, const ndng_info *in) {
     for (k = 0; !pana_vec(t, ifd, 0x41, 2, k, &v); k++)
         if (v) return -1;
     if (tag(t, ifd, 0x3B).found && tag_int(t, ifd, 0x3B) != 65535) return -1;
-    int ns = tag_int(t, ifd, 0x42) * tag_int(t, ifd, 0x43);
-    if (ns < 1 || ns > 256 || pana8_table(t, ifd, NULL, NULL)) return -1;
+    int ns = pana8_nstrips(t, ifd);
+    if (!ns || pana8_table(t, ifd, NULL, NULL)) return -1;
     PanaStrip s[256];
     uint64_t area = 0;
     for (int i = 0; i < ns; i++) {
@@ -1402,7 +1408,7 @@ static int pana8_decode(const uint8_t *data, size_t len, const ndng_info *in, ui
     // the predictions before a strip's first block: red, green (the second one at the top right), blue
     unsigned init[4] = {(unsigned)tag_int(&t, ifd0, 0x3C), (unsigned)tag_int(&t, ifd0, 0x3D),
                         (unsigned)tag_int(&t, ifd0, 0x3E), (unsigned)tag_int(&t, ifd0, 0x3F)};
-    int ns = tag_int(&t, ifd0, 0x42) * tag_int(&t, ifd0, 0x43);
+    int ns = pana8_nstrips(&t, ifd0);
     _Atomic int damaged = 0;
     _Atomic int *pd = &damaged;
     Tiff *pt = &t;
@@ -1430,7 +1436,7 @@ static int pana8_decode(const uint8_t *data, size_t len, const ndng_info *in, ui
 static int pana_decode(const uint8_t *data, size_t len, const ndng_info *in, uint16_t *raw, int nthreads, int *pieces) {
     Tiff t = {data, len, 1};
     uint32_t ifd0 = t32(&t, 4);
-    *pieces = in->pana_fmt == 8 ? tag_int(&t, ifd0, 0x42) * tag_int(&t, ifd0, 0x43) :
+    *pieces = in->pana_fmt == 8 ? pana8_nstrips(&t, ifd0) :
               in->pana_fmt == 4 && in->raw_w % 14 ? 1 : (in->raw_h + PANA_BAND - 1) / PANA_BAND;
     return in->pana_fmt == 4 ? pana4_decode(data, len, in, raw, nthreads) :
            in->pana_fmt == 8 ? pana8_decode(data, len, in, raw, nthreads) : pana_packets(data, len, in, raw, nthreads);
