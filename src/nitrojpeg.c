@@ -972,7 +972,7 @@ static int nj_decode(const uint8_t *data, size_t len, const Output *o, int nthre
         }
         bstart[nbands] = R;
         if (nbands < 2) { free(rst); goto single; }
-        st->mode = 1;
+        st->mode = NJ_MODE_RST;
         int fail = 0, *const pfail = &fail;
         double t1 = nitro_now_ms();
         parallel_for(nbands, ^(size_t b) {
@@ -1131,7 +1131,7 @@ static int nj_decode(const uint8_t *data, size_t len, const Output *o, int nthre
         const int ctx = (!o->planes && fi->vmax > 1) ? 1 : 0;
         int fail = 0, *const pfail = &fail;
         int noenc = 0, *const pnoenc = &noenc;   // a band's first DC can't be re-encoded (see below)
-        st->mode = 2;
+        st->mode = NJ_MODE_SPLIT;
         parallel_for(nbands, ^(size_t b) {
             int o0 = bstart[b], o1 = bstart[b + 1];
             int d0 = o0 - ctx < 0 ? 0 : o0 - ctx;
@@ -1213,7 +1213,7 @@ failed:
 single:
     {
         double t3 = nitro_now_ms();
-        st->mode = 0;
+        st->mode = NJ_MODE_SINGLE;
         st->bands = 1;
         rc = decode_single(j, o);
         st->decode_ms = nitro_now_ms() - t3;
@@ -1989,7 +1989,7 @@ static int nj_decode_own(const uint8_t *data, size_t len, const Output *o, int n
         });
         st->decode_ms = nitro_now_ms() - t1;
         st->bands = tasks;
-        st->mode = 1;
+        st->mode = NJ_MODE_RST;
         free(istart);
         rc = fail ? -1 : 0;
         goto out;
@@ -2044,7 +2044,7 @@ static int nj_decode_own(const uint8_t *data, size_t len, const Output *o, int n
         st->sync_ms = nitro_now_ms() - t1;   // whole pipeline (decode + stitch + IDCT)
         st->decode_ms = 0;
         st->bands = C;
-        st->mode = 2;
+        st->mode = NJ_MODE_SPLIT;
         rc = fail ? -1 : 0;
         for (int i = 0; i < C; i++) { pool_give(ch[i].rec, ch[i].rec_cap); pool_give(ch[i].coef, ch[i].coef_cap); }
         pthread_mutex_destroy(&S.mu);
@@ -2642,7 +2642,7 @@ static int nj_decode_prog(const Jpeg *j, const uint8_t *data, size_t len, const 
     pthread_mutex_destroy(&P->mu);
     st->decode_ms = nitro_now_ms() - t1;
     st->bands = P->nscan;
-    st->mode = 3;
+    st->mode = NJ_MODE_PROG;
     rc = P->fail ? -1 : 0;
 out:
     for (int i = 0; i < P->nscan; i++) { pool_give(P->s[i].clean, P->s[i].clean_cap); free(P->s[i].rst); }

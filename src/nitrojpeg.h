@@ -47,12 +47,15 @@ typedef struct {
     int bits;                   // sample precision: 8, or 12 (then supported and rgb are 0: nj_decode_planes16)
 } nj_info;
 
+// how a decode went about its file (nj_stats.mode)
+enum { NJ_MODE_SINGLE = 0, NJ_MODE_RST = 1, NJ_MODE_SPLIT = 2, NJ_MODE_PROG = 3 };
+
 typedef struct {
     double scan_ms;   // marker scan + unstuffing
     double sync_ms;   // speculative Huffman decode + stitching
     double decode_ms; // parallel band decode
     int bands;
-    int mode;         // 0 single, 1 restart markers, 2 speculative split, 3 progressive
+    int mode;         // NJ_MODE_SINGLE: in one piece, _RST: at its restart markers, _SPLIT: speculative split, _PROG: progressive
     // speculative split only: for pieces 1..nsync, how far each thread had
     // to decode before it met the true decoding path (piece 0 starts right).
     // sync_mcus[i] = -1: never synchronised (the true path ran through it).

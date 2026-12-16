@@ -163,7 +163,7 @@ int main(int argc, char **argv) {
         sync_summary(&st, ss, sizeof ss);
         const char *nm = strrchr(argv[i], '/') ? strrchr(argv[i], '/') + 1 : argv[i];
         printf("%-24s %5dx%-5d %s %3d bands  scan %4.1f sync %4.1f dec %5.1f ms | %s | planes %s bgrx %s\n",
-               nm, fi.width, fi.height, st.mode == 2 ? "split" : st.mode == 1 ? "RST  " : "single", st.bands,
+               nm, fi.width, fi.height, st.mode == NJ_MODE_SPLIT ? "split" : st.mode == NJ_MODE_RST ? "RST  " : "single", st.bands,
                st.scan_ms, st.sync_ms, st.decode_ms, ss,
                planes_ok ? "OK" : "MISMATCH", (!r3 && !r4 && !diff) ? "OK" : "DIFF");
         if (!planes_ok || r3) bad++;

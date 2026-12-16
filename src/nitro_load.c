@@ -294,10 +294,10 @@ uint8_t *nv_read_image(const char *path, size_t *len, int max_tex, int *raw_orie
 
 const char *nv_mode_name(int mode) {
     switch (mode) {
-    case 3: return "prog";
-    case 2: return "split";
-    case 1: return "RST";
-    case 0: return "single";
+    case NJ_MODE_PROG: return "prog";
+    case NJ_MODE_SPLIT: return "split";
+    case NJ_MODE_RST: return "RST";
+    case NJ_MODE_SINGLE: return "single";
     case NV_MODE_NITROPNG: return "nitropng";
     case NV_MODE_NITROPSD: return "nitropsd";
     case NV_MODE_SVG: return "svg";
