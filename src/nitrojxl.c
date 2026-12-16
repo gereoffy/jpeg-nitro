@@ -1902,6 +1902,16 @@ static int meta_apply(Modular *m, struct Transform *t) {
     return ERR_INVALID;
 }
 
+// Room in m->tr (*cap of them) for n more transforms.
+static int tr_room(Modular *m, int *cap, int n) {
+    if (m->ntr + n <= *cap) return 0;
+    int nc = imax(m->ntr + n, *cap * 2) + 8;
+    struct Transform *p = realloc(m->tr, sizeof(*p) * (size_t)nc);
+    if (!p) return ERR_NOMEM;
+    m->tr = p; *cap = nc;
+    return 0;
+}
+
 static int read_squeeze(Br *br, Modular *m, int *cap) {   // the squeeze steps (or the default ones) as transforms
     uint32_t num = br_u32(br, 0, 0, 1, 4, 9, 6, 41, 8);
     struct Transform sq[256];
@@ -1968,12 +1978,7 @@ static int read_squeeze(Br *br, Modular *m, int *cap) {   // the squeeze steps (
         if (m->nchan > 4096) return ERR_LIMIT;   // (as for the other transforms)
     }
     // append to the transform list
-    if (m->ntr + n > *cap) {
-        int nc = m->ntr + n + 8;
-        struct Transform *p = realloc(m->tr, sizeof(*p) * (size_t)nc);
-        if (!p) return ERR_NOMEM;
-        m->tr = p; *cap = nc;
-    }
+    TRY(tr_room(m, cap, n));
     if (n) memcpy(m->tr + m->ntr, sq, sizeof(*sq) * (size_t)n);
     m->ntr += n;
     return 0;
@@ -2001,12 +2006,7 @@ static int modular_header(Br *br, Modular *m, const Tree *global, Tree *local, c
             continue;
         }
         if (id > 2) return ERR_INVALID;
-        if (m->ntr == cap) {
-            int nc = cap * 2 + 8;
-            struct Transform *p = realloc(m->tr, sizeof(*p) * (size_t)nc);
-            if (!p) return ERR_NOMEM;
-            m->tr = p; cap = nc;
-        }
+        TRY(tr_room(m, &cap, 1));
         struct Transform *t = &m->tr[m->ntr++];
         memset(t, 0, sizeof(*t));
         t->id = id;
