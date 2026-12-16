@@ -753,10 +753,10 @@ static int layer_decode(const nitrodjvu *d, const char *kind, const Page *pg, in
 // (at most 256: one beyond takes the nearest of those), and each blit's entry among them. 0: none; -1: out of memory.
 static int fgbz(const uint8_t *p, size_t n, uint8_t **pal_out, uint8_t **entries_out, int *blits_out) {
     if (n < 6 || !(p[0] & 0x80)) return 0;   // (without the per-shape part there is nothing to colour by)
-    size_t np = (size_t)(p[1] << 8 | p[2]);
+    size_t np = be16(p + 1);
     if (!np || n < 3 + 3 * np + 3) return 0;
     const uint8_t *bgr = p + 3, *q = bgr + 3 * np;
-    size_t blits = (size_t)q[0] << 16 | (size_t)q[1] << 8 | q[2], len = 0;
+    size_t blits = be24(q), len = 0;
     if (!blits || blits > (4u << 20)) return 0;
     int nomem = 0;
     uint8_t *idx = bzz_decode(q + 3, n - 3 - 3 * np - 3, 2 * blits, &len, &nomem);
@@ -770,7 +770,7 @@ static int fgbz(const uint8_t *p, size_t n, uint8_t **pal_out, uint8_t **entries
     }
     for (size_t k = 0; k < np; k++) entry_of[k] = -1;
     for (size_t k = 0; k < blits; k++) {
-        size_t i = (size_t)(idx[2 * k] << 8 | idx[2 * k + 1]);
+        size_t i = be16(idx + 2 * k);
         if (i >= np) i = 0;
         if (entry_of[i] < 0) {
             const uint8_t *c = bgr + 3 * i;
@@ -834,11 +834,11 @@ static int mask_bits(Page *pg, const Bm *b, uint8_t **entry, int pw, int ph) {
 // (inverted too: the decoder's white rows after the damage would be black ones).
 static int smmr_decode(const uint8_t *p, size_t n, Bm *b, int pw, int ph, const Stop *stop) {
     if (n < 8 || memcmp(p, "MMR", 3) || (p[3] & ~3)) return 1;
-    int invert = p[3] & 1, striped = p[3] & 2, w = p[4] << 8 | p[5], h = p[6] << 8 | p[7], rows = h;
+    int invert = p[3] & 1, striped = p[3] & 2, w = (int)be16(p + 4), h = (int)be16(p + 6), rows = h;
     size_t at = 8, prow = ((size_t)w + 7) / 8;
     if (w < 1 || h < 1) return 1;
     if (striped) {
-        if (n < 10 || !(rows = p[8] << 8 | p[9])) return 1;
+        if (n < 10 || !(rows = (int)be16(p + 8))) return 1;
         at = 10;
     }
     if (h > ph) h = ph;   // (the rows below the page: not read)
@@ -953,7 +953,7 @@ static int page_info(const nitrodjvu *d, const Comp *co, Page *pg) {
     const uint8_t *id, *data;
     size_t at = co->at, n;
     if (!chunk(d, &at, co->at + co->len, &id, &data, &n) || memcmp(id, "INFO", 4) || n < 4) return -1;
-    int w = data[0] << 8 | data[1], h = data[2] << 8 | data[3], flags = n >= 10 ? data[9] & 7 : 0;
+    int w = (int)be16(data), h = (int)be16(data + 2), flags = n >= 10 ? data[9] & 7 : 0;
     if (w < 1 || h < 1) return -1;
     pg->version = n >= 5 ? data[4] : 0;
     // (the low bits of the flags: 1 upright, 6 a quarter turn counter-clockwise, 2 upside down, 5 clockwise)
@@ -989,7 +989,7 @@ nitrodjvu *nitrodjvu_load(const void *data, size_t len) {
         const uint8_t *id, *dir;
         size_t at = 16, n;
         if (!chunk(d, &at, end, &id, &dir, &n) || memcmp(id, "DIRM", 4) || n < 3 || !(dir[0] & 0x80)) goto fail;   // (not bundled: its pages are other files)
-        int version = dir[0] & 0x7f, count = dir[1] << 8 | dir[2];
+        int version = dir[0] & 0x7f, count = (int)be16(dir + 1);
         size_t rec = version ? 4 : 7, sizes = version ? 3 * (size_t)count : 0;   // (each offset's bytes; the sizes' in the BZZ part)
         if (!count || n < 3 + rec * (size_t)count) goto fail;
         size_t names_len = 0;

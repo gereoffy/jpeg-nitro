@@ -470,8 +470,8 @@ static void tiff_jpeg(const Tiff *t, uint32_t ifd, uint32_t *best_off, uint32_t 
 int nj_find_embedded(const uint8_t *data, size_t len, size_t *offset, size_t *size, int *orientation) {
     if (len >= 92 && !memcmp(data, "FUJIFILMCCD-RAW ", 16)) {
         // Fujifilm RAF: the JPEG's offset and length at 84 (big-endian); it has its own EXIF
-        uint32_t off = (uint32_t)data[84] << 24 | (uint32_t)data[85] << 16 | (uint32_t)data[86] << 8 | data[87];
-        uint32_t cnt = (uint32_t)data[88] << 24 | (uint32_t)data[89] << 16 | (uint32_t)data[90] << 8 | data[91];
+        uint32_t off = be32(data + 84);
+        uint32_t cnt = be32(data + 88);
         if (off < 92 || cnt < 4 || (off < len - 2 && !(data[off] == 0xFF && data[off + 1] == 0xD8))) return -1;
         *offset = off;
         *size = cnt;

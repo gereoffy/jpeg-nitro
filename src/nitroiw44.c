@@ -7,6 +7,7 @@
 // 0 [10.5.3 says those that are], the odd samples' prediction is the interpolating one [10.6.4
 // prints the lifting step's formula for it again], a newly active coefficient's value [10.5.4].
 #include "nitroiw44.h"
+#include "nitro_bytes.h"   // be16
 #include "nitro_zp.h"
 #include <stdlib.h>
 #include <string.h>
@@ -162,7 +163,7 @@ int niw44_chunk(niw44 *d, const uint8_t *p, size_t len) {
     size_t at = 2;
     if (!d->chunks) {   // [10.3] the first one: the version, the kind, the size, the chroma's delay
         if (len < 8) return -1;
-        int major = p[2], minor = p[3], w = p[4] << 8 | p[5], h = p[6] << 8 | p[7];
+        int major = p[2], minor = p[3], w = (int)be16(p + 4), h = (int)be16(p + 6);
         at = 8;
         if ((major & 0x7f) != 1 || w < 1 || h < 1 || w > IW_MAX_SIDE || h > IW_MAX_SIDE || (size_t)w * (size_t)h > IW_MAX_PIXELS) return -1;
         int delay = 0;

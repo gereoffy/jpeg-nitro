@@ -2,6 +2,7 @@
 // Copyright (c) 2026 A'rpi - part of jpeg-nitro (https://github.com/gereoffy/jpeg-nitro)
 // nitrohevc: see nitrohevc.h. Section numbers refer to ITU-T H.265 (v4 and later).
 #include "nitrohevc.h"
+#include "nitro_bytes.h"   // be16
 #include "nitro_os.h"   // parallel loop (a thread pool)
 
 #include <pthread.h>
@@ -1750,11 +1751,11 @@ int nhevc_decode(const uint8_t *hvcc, size_t hvcc_len, const uint8_t *data, size
     size_t p = 23;
     for (int a = 0; a < hvcc[22]; a++) {
         if (p + 3 > hvcc_len) goto out;
-        int type = hvcc[p] & 63, n = hvcc[p + 1] << 8 | hvcc[p + 2];
+        int type = hvcc[p] & 63, n = (int)be16(hvcc + p + 1);
         p += 3;
         for (int k = 0; k < n; k++) {
             if (p + 2 > hvcc_len) goto out;
-            size_t l = (size_t)(hvcc[p] << 8 | hvcc[p + 1]);
+            size_t l = be16(hvcc + p);
             p += 2;
             if (l > hvcc_len - p || l < 3) goto out;
             Rbsp r;

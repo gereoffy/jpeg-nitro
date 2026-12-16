@@ -66,7 +66,7 @@ static int box_read(const uint8_t *data, size_t len, size_t pos, Box *box) {
     box->type = be32(data + pos + 4);
     if (size == 1) {
         if (len - pos < 16) return NJXL_INVALID;
-        size = (uint64_t)be32(data + pos + 8) << 32 | be32(data + pos + 12);
+        size = be64(data + pos + 8);
         header = 16;
     } else if (!size) {
         size = len - pos;
@@ -87,7 +87,7 @@ static int box_read_cut(const uint8_t *data, size_t len, size_t pos, Box *box, i
     uint64_t size = be32(data + pos);
     size_t header = size == 1 ? 16 : 8;
     if (len - pos < header) return 1;
-    if (size == 1) size = (uint64_t)be32(data + pos + 8) << 32 | be32(data + pos + 12);
+    if (size == 1) size = be64(data + pos + 8);
     if (size < header) return NJXL_INVALID;   // (not a cut-off box: a wrong one)
     box->type = be32(data + pos + 4);
     if (box->type != TAG('j','x','l','c') && box->type != TAG('j','x','l','p')) return 1;
@@ -4905,7 +4905,7 @@ static int first_codestream(const uint8_t *data, size_t len, const uint8_t **cs,
         uint32_t type = be32(data + pos + 4);
         if (size == 1) {
             if (pos + 16 > len) return -1;
-            size = (uint64_t)be32(data + pos + 8) << 32 | be32(data + pos + 12);
+            size = be64(data + pos + 8);
             hdr = 16;
             if (size < hdr) return -1;   // (an extended size of 0 is not "to the end")
         }

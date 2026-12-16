@@ -7,6 +7,7 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include "nitro_bytes.h"   // be16
 
 typedef struct {
     const uint8_t *d;
@@ -35,7 +36,7 @@ static inline unsigned jw_next(JpegWalk *w, const uint8_t **seg, size_t *sl, siz
         unsigned m = d[pos++];
         if (m == 0xD8 || m == 0x01 || (m >= 0xD0 && m <= 0xD7)) continue;   // SOI, TEM, RSTn: no length
         if (m == 0xD9) return 0;                                            // EOI
-        size_t L = (size_t)d[pos] << 8 | d[pos + 1];
+        size_t L = be16(d + pos);
         if (L < 2 || pos + L > len) return 0;
         if (at) *at = pos - 2;
         *seg = d + pos + 2;

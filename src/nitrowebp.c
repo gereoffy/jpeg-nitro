@@ -512,11 +512,11 @@ int nw_read_info(const uint8_t *d, size_t len, nw_info *in) {
     }
     if (unsupported || !in->vp8 || in->vp8_len < 10) return -1;
     const uint8_t *v = in->vp8;
-    uint32_t ftag = v[0] | v[1] << 8 | v[2] << 16;   // the frame tag
+    uint32_t ftag = le24(v);   // the frame tag
     if ((ftag & 1) || ((ftag >> 1) & 7) > 3 || !((ftag >> 4) & 1)) return -1;   // a shown key frame
     if (v[3] != 0x9d || v[4] != 0x01 || v[5] != 0x2a) return -1;
-    in->width = (v[6] | v[7] << 8) & 0x3fff;
-    in->height = (v[8] | v[9] << 8) & 0x3fff;
+    in->width = le16(v + 6) & 0x3fff;
+    in->height = le16(v + 8) & 0x3fff;
     if (!in->width || !in->height || 10 + (size_t)(ftag >> 5) > in->vp8_len) return -1;
     in->plane_w[0] = in->width;
     in->plane_h[0] = in->height;
@@ -641,7 +641,7 @@ typedef struct {
 static int dq_index(int q) { return q < 0 ? 0 : q > 127 ? 127 : q; }
 
 static int parse_header(Frame *f, const uint8_t *v, size_t n, int w, int h) {
-    uint32_t first_size = (v[0] | v[1] << 8 | v[2] << 16) >> 5;
+    uint32_t first_size = le24(v) >> 5;
     f->mbw = (w + 15) / 16;
     f->mbh = (h + 15) / 16;
     Bool *b = &f->first;
@@ -693,7 +693,7 @@ static int parse_header(Frame *f, const uint8_t *v, size_t n, int w, int h) {
     if ((size_t)(end - p) < 3 * (size_t)(f->nparts - 1)) return -1;
     const uint8_t *data = p + 3 * (f->nparts - 1);
     for (int i = 0; i < f->nparts; i++) {
-        size_t sz = i < f->nparts - 1 ? (size_t)(p[3 * i] | p[3 * i + 1] << 8 | p[3 * i + 2] << 16) : (size_t)(end - data);
+        size_t sz = i < f->nparts - 1 ? (size_t)le24(p + 3 * i) : (size_t)(end - data);
         if (sz > (size_t)(end - data)) sz = (size_t)(end - data);
         bool_init(&f->part[i], data, sz);
         data += sz;

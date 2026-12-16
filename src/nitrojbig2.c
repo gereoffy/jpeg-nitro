@@ -352,7 +352,7 @@ static const Bm **referred_symbols(const Dec *dec, const uint32_t *refs, uint32_
 // A symbol dictionary segment (7.4.2, 6.5; arithmetic coded only)
 static int symbol_dict(Dec *dec, uint32_t num, const uint8_t *d, size_t n, const uint32_t *refs, uint32_t nrefs) {
     if (n < 2) return -1;
-    int fl = d[0] << 8 | d[1];
+    int fl = (int)be16(d);
     if (fl & 1 || fl & 0x100) return -1;   // (Huffman coded; the contexts of an earlier dictionary)
     int refagg = fl >> 1 & 1, t = fl >> 10 & 3, rt = fl >> 12 & 1;
     size_t i = 2;
@@ -449,7 +449,7 @@ done:
 static int text_segment(Dec *dec, const uint8_t *d, size_t n, const uint32_t *refs, uint32_t nrefs) {
     if (n < 19) return -1;
     uint32_t w = be32(d), h = be32(d + 4), x = be32(d + 8), y = be32(d + 12);
-    int op = d[16] & 7, fl = d[17] << 8 | d[18];
+    int op = d[16] & 7, fl = (int)be16(d + 17);
     if (fl & 1) return -1;   // (Huffman coded)
     TextParams p;
     memset(&p, 0, sizeof p);
@@ -559,7 +559,7 @@ static int segments(Dec *dec, const uint8_t *d, size_t len, int width, int heigh
         refs = malloc(((size_t)nref + 1) * sizeof *refs);
         if (!refs) goto out;
         for (uint32_t r = 0; r < nref; r++, i += rs)
-            refs[r] = rs == 1 ? d[i] : rs == 2 ? (uint32_t)(d[i] << 8 | d[i + 1]) : be32(d + i);
+            refs[r] = rs == 1 ? d[i] : rs == 2 ? be16(d + i) : be32(d + i);
         i += fl & 64 ? 4 : 1;
         if (i + 4 > len) goto out;
         uint32_t n = be32(d + i);

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 A'rpi - part of jpeg-nitro (https://github.com/gereoffy/jpeg-nitro)
 // nitro_load: see nitro_load.h
 #include "nitro_load.h"
+#include "nitro_bytes.h"   // be16, be32, le32
 #include "nitrodng.h"
 #include "nitroheic.h"
 #include "nitrojpeg.h"
@@ -194,7 +195,7 @@ uint8_t *nv_read_psd_merged(const char *path, size_t *len) {
         size_t L = psb ? 8 : 4;
         for (int k = 0; k < 2; k++) {   // colour mode data, image resources
             if (pread_all(f, b, 4, pos)) goto done;
-            pos += 4 + ((uint64_t)b[0] << 24 | (uint64_t)b[1] << 16 | (uint64_t)b[2] << 8 | b[3]);
+            pos += 4 + (uint64_t)be32(b);
             if (pos > size) goto done;
         }
         uint64_t head = pos, lm = 0;   // bytes kept as they are
@@ -208,7 +209,7 @@ uint8_t *nv_read_psd_merged(const char *path, size_t *len) {
             if (pread_all(f, c, L + 2, pos + L)) goto done;
             uint64_t li = 0;
             for (size_t i = 0; i < L; i++) li = li << 8 | c[i];
-            if (li >= 2) count = (int16_t)(c[L] << 8 | c[L + 1]);
+            if (li >= 2) count = (int16_t)be16(c + L);
         }
         uint64_t merged = size - x, total = head + L + L + 2 + merged;
         out = malloc((size_t)total + PAD);
@@ -741,8 +742,7 @@ int nv_image_size_from_file(const char *path, double *w, double *h) {
     }
     if (!ok && n >= 8 && b[0] == b[1] && (b[0] == 'I' || b[0] == 'M')) {   // TIFF: from its directory (Photoshop's is at the end)
         int le = b[0] == 'I', tw, th, to;
-        uint32_t dir = le ? (uint32_t)b[4] | b[5] << 8 | b[6] << 16 | (uint32_t)b[7] << 24
-                          : (uint32_t)b[4] << 24 | (uint32_t)b[5] << 16 | b[6] << 8 | b[7];
+        uint32_t dir = le ? le32(b + 4) : be32(b + 4);
         uint8_t db[65536];
         size_t got = 0;
         if (dir + 2 <= n) {
@@ -786,8 +786,8 @@ int nv_image_size_from_file(const char *path, double *w, double *h) {
         }
     }
     if (!ok && n >= 26 && !memcmp(b, "8BPS", 4)) {   // (ps_read_info wants the whole file)
-        *h = (double)((uint32_t)b[14] << 24 | (uint32_t)b[15] << 16 | (uint32_t)b[16] << 8 | b[17]);
-        *w = (double)((uint32_t)b[18] << 24 | (uint32_t)b[19] << 16 | (uint32_t)b[20] << 8 | b[21]);
+        *h = (double)be32(b + 14);
+        *w = (double)be32(b + 18);
         ok = *w > 0 && *h > 0;
     }
     free(b);

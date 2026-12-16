@@ -145,7 +145,7 @@ static plutovg_surface_t *svgSurface(Image &img, float w, float h, int max) {
 static plutovg_surface_t *bmpFile(const unsigned char *b, size_t n) {
     auto u32 = [b](size_t o) { return le32(b + o); };
     if (n < 54 || b[0] != 'B' || b[1] != 'M') return nullptr;
-    uint32_t off = u32(10), header = u32(14), bits = b[28] | b[29] << 8, compression = u32(30), colours = u32(46);
+    uint32_t off = u32(10), header = u32(14), bits = le16(b + 28), compression = u32(30), colours = u32(46);
     if (header < 40 || header > 124) return nullptr;
     uint64_t start = 14 + (uint64_t)header + (header == 40 && (compression == 3 || compression == 6) ? (compression == 6 ? 16 : 12) : 0) +
                      4 * (uint64_t)(colours ? colours : bits <= 8 ? 1u << bits : 0);

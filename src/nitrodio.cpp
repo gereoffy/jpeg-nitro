@@ -9,6 +9,7 @@
 // The connectors are routed here as mxGraph routes them (see Builder::edge): straight through
 // their waypoints, or by the edge style's orthogonal connector.
 #include "nitrodio.h"
+#include "nitro_bytes.h"   // be32
 #include "nitro_draw.h"
 #include "nitrodio_stencils.h"
 #include "nitro_font.h"
@@ -6216,7 +6217,7 @@ std::shared_ptr<Picture> stbPicture(const std::string &d, int64_t pixels) {
 std::shared_ptr<Picture> pngPicture(const std::string &d) {
     const uint8_t *p = (const uint8_t *)d.data();
     if (d.size() < 24 || memcmp(p + 12, "IHDR", 4) != 0) return nullptr;
-    uint32_t w = (uint32_t)p[16] << 24 | p[17] << 16 | p[18] << 8 | p[19], h = (uint32_t)p[20] << 24 | p[21] << 16 | p[22] << 8 | p[23];
+    uint32_t w = be32(p + 16), h = be32(p + 20);
     return stbPicture(d, (int64_t)w * h);
 }
 std::shared_ptr<Picture> jpegPicture(const std::string &d) {

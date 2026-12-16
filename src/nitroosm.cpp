@@ -3,6 +3,7 @@
 //
 // nitroosm: OpenStreetMap XML maps (see nitroosm.h)
 #include "nitroosm.h"
+#include "nitro_bytes.h"   // be32
 #include "nitro_draw.h"
 #include "nitro_font.h"
 #include "nitro_num.h"   // (nn_strtod: coordinates read the same in every locale)
@@ -954,7 +955,7 @@ bool readPbf(const char *data, size_t len, Doc &doc) {
     // size of their hash table, made at once, if they turn out not to be in id order)
     doc.nodes.expect(len / 10);
     while (end - p >= 4) {
-        uint32_t hl = (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3];
+        uint32_t hl = be32(p);
         p += 4;
         if (hl > 65536 || hl > (size_t)(end - p)) break;
         Pb h(p, p + hl);

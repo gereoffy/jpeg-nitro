@@ -821,8 +821,8 @@ int ndng_ljpeg_info(const uint8_t *d, size_t n, int *w, int *h, int *nc, int *pr
         if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) {   // a frame header: SOF3 is the lossless one
             if (m != 0xC3 || l < 8) return -1;
             *prec = s[0];
-            *h = s[1] << 8 | s[2];
-            *w = s[3] << 8 | s[4];
+            *h = (int)be16(s + 1);
+            *w = (int)be16(s + 3);
             *nc = s[5];
             return *nc >= 1 && *nc <= 4 && *prec >= 2 && *prec <= 16 && *w > 0 && *h > 0 ? 0 : -1;
         }
@@ -848,8 +848,8 @@ static int ljpeg_decode(const uint8_t *d, size_t n, uint16_t *out, int tw, int t
         if (m == 0xC3) {   // SOF3
             if (l < 8) goto out;
             prec = s[0];
-            h = s[1] << 8 | s[2];
-            w = s[3] << 8 | s[4];
+            h = (int)be16(s + 1);
+            w = (int)be16(s + 3);
             nc = s[5];
             if (nc < 1 || nc > 4 || l < 8 + 3 * (size_t)nc) goto out;
             for (int c = 0; c < nc; c++) {
@@ -869,7 +869,7 @@ static int ljpeg_decode(const uint8_t *d, size_t n, uint16_t *out, int tw, int t
             }
         } else if (m == 0xDD) {   // DRI
             if (l < 4) goto out;
-            ri = s[0] << 8 | s[1];
+            ri = (int)be16(s);
         } else if (m == 0xDA) {   // SOS: the scan
             if (l < 3) goto out;
             int ns = s[0];

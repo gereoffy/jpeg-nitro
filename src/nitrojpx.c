@@ -1604,7 +1604,7 @@ static int boxes(Jpx *j, const uint8_t *p, size_t len, const uint8_t **stream, s
     while (at < len) {
         if (len - at < 8) { if (!header && *stream) break; return -1; }   // (trailing bytes after the codestream)
         const uint8_t *b = p + at; uint64_t n = be32(b); unsigned type = be32(b + 4); size_t head = 8;
-        if (n == 1) { if (len - at < 16) return -1; n = (uint64_t)be32(b + 8) << 32 | be32(b + 12); head = 16; }
+        if (n == 1) { if (len - at < 16) return -1; n = be64(b + 8); head = 16; }
         else if (!n) n = len - at;
         if (n < head) return -1;
         if (n > len - at) {   // (a cut-off file: its codestream up to the end)
@@ -1882,7 +1882,7 @@ int njpx_size(const uint8_t *data, size_t len, int *width, int *height) {
         size_t at = 0; s = NULL;
         while (len - at >= 8) {
             uint64_t size = be32(data + at); size_t head = 8;
-            if (size == 1) { if (len - at < 16) return -1; size = (uint64_t)be32(data + at + 8) << 32 | be32(data + at + 12); head = 16; }
+            if (size == 1) { if (len - at < 16) return -1; size = be64(data + at + 8); head = 16; }
             if (be32(data + at + 4) == 0x6a703263) {   // (its declared size, or the rest when it is 0 or goes beyond)
                 if (size && size < head) return -1;   // (smaller than its own header: boxes() rejects it too)
                 s = data + at + head; n = len - at - head;
