@@ -3,9 +3,7 @@
 //
 // nitro_os.h: the little the decoders need from the OS - a parallel loop, a
 // clock, the CPU count (and of the fast ones, on a CPU with performance and efficiency cores), yield, a pool of
-// buffers reused between images. Header-only, included by every decoder (nitrojpeg,
-// nitropng, nitropsd, nitroheic / nitrohevc, nitrodng, nitrowebp, nitrotiff,
-// nitroavif) and the GNOME viewer's converter.
+// buffers reused between images. Header-only.
 //
 // The parallel loop is a pthread pool, started on first use, the same on every system (macOS,
 // Linux, MinGW, other POSIX). macOS used Grand Central Dispatch until October 2026: the pool is as
@@ -22,7 +20,7 @@
 #endif
 
 #ifndef __BLOCKS__
-#error "nitrojpeg / nitropng / nitropsd use blocks: compile with clang -fblocks"
+#error "nitro_os.h's parallel loop takes blocks: compile with clang -fblocks"
 #endif
 
 typedef void (^nitro_body)(size_t);
