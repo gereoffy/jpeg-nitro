@@ -4869,6 +4869,13 @@ static void image_free(Image *im) {
     memset(im, 0, sizeof(*im));
 }
 
+// The first extra channel that is an alpha channel; -1: none.
+static int alpha_channel(const Meta *m) {
+    for (int i = 0; i < m->num_ec; i++)
+        if (m->ec[i].type == EC_ALPHA) return i;
+    return -1;
+}
+
 static void fill_info(const Image *im, njxl_info *info) {
     const Meta *m = &im->m;
     memset(info, 0, sizeof(*info));
@@ -4877,9 +4884,9 @@ static void fill_info(const Image *im, njxl_info *info) {
     info->grey = m->cspace == CS_GREY;
     info->xyb = m->xyb;
     info->animated = m->animated;
-    info->alpha = 0;
-    for (int i = 0; i < m->num_ec; i++)
-        if (m->ec[i].type == EC_ALPHA) { info->alpha = 1; info->premultiplied = m->ec[i].alpha_associated; break; }
+    int a = alpha_channel(m);
+    info->alpha = a >= 0;
+    if (a >= 0) info->premultiplied = m->ec[a].alpha_associated;
 }
 
 // A container's first codestream box (jxlc, or the first jxlp's data), which may be cut off at len. -1: none.
@@ -5048,8 +5055,8 @@ int njxl_decode(const uint8_t *data, size_t len, unsigned flags, int format, voi
             if (!replace || (!full && !(slot[src] == 1 || (slot[src] == 0 && !drawn)))) e = ERR_UNSUP;   // blended layers
             done = h->is_last || h->duration || f->cut;
             Output o = {format, pixels, pitch, -1, 0, h->x0, h->y0, m->width, m->height};
-            for (int i = 0; i < m->num_ec; i++)
-                if (m->ec[i].type == EC_ALPHA) { o.alpha_ec = i; o.premul_in = m->ec[i].alpha_associated; break; }
+            o.alpha_ec = alpha_channel(m);
+            if (o.alpha_ec >= 0) o.premul_in = m->ec[o.alpha_ec].alpha_associated;
             if (!e && !full && !drawn) clear_canvas(&o, m);
             drawn = 1;
             for (int i = 0; i < 4; i++) if (slot[i] == 1) slot[i] = 2;
