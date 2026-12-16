@@ -1831,13 +1831,18 @@ static inline __attribute__((always_inline)) int channel_lut(Br *brp, Sym *sp, i
     return e;
 }
 
+// Two channels of the same size and shifts.
+static int same_shape(const Chan *a, const Chan *b) {
+    return a->w == b->w && a->h == b->h && a->hshift == b->hshift && a->vshift == b->vshift;
+}
+
 static int decode_channel(Br *br, Sym *s, const Tree *t, const Modular *m, int ci, uint32_t stream_id) {
     const Chan *c = &m->ch[ci];
     // the previous channels of the same size and shifts (properties 16 ...)
     int refs[64], nref = 0;
     for (int j = ci - 1; j >= 0 && nref < 64; j--) {
         const Chan *r = &m->ch[j];
-        if (r->w == c->w && r->h == c->h && r->hshift == c->hshift && r->vshift == c->vshift) refs[nref++] = j;
+        if (same_shape(r, c)) refs[nref++] = j;
     }
     int cap = 2 * t->n + 8, count = 0;   // (each node holds two levels; a leaf may fill two places)
     FNode *tn = xmalloc((size_t)cap, sizeof(FNode));
@@ -1877,16 +1882,14 @@ static int meta_apply(Modular *m, struct Transform *t) {
         int b = t->begin_c;
         if (b < 0 || b + 3 > m->nchan) return ERR_INVALID;
         for (int i = 1; i < 3; i++)
-            if (m->ch[b + i].w != m->ch[b].w || m->ch[b + i].h != m->ch[b].h ||
-                m->ch[b + i].hshift != m->ch[b].hshift || m->ch[b + i].vshift != m->ch[b].vshift) return ERR_INVALID;
+            if (!same_shape(&m->ch[b + i], &m->ch[b])) return ERR_INVALID;
         return 0;
     }
     if (t->id == TR_PALETTE) {
         int b = t->begin_c, e = b + t->num_c - 1;
         if (b < 0 || t->num_c < 1 || e >= m->nchan) return ERR_INVALID;
         for (int i = b + 1; i <= e; i++)
-            if (m->ch[i].w != m->ch[b].w || m->ch[i].h != m->ch[b].h ||
-                m->ch[i].hshift != m->ch[b].hshift || m->ch[i].vshift != m->ch[b].vshift) return ERR_INVALID;
+            if (!same_shape(&m->ch[i], &m->ch[b])) return ERR_INVALID;
         if (b >= m->nmeta) m->nmeta++;
         else { if (e >= m->nmeta) return ERR_INVALID; m->nmeta += 2 - t->num_c; }
         Chan *nc = xmalloc((size_t)(m->nchan - t->num_c + 2), sizeof(Chan));
