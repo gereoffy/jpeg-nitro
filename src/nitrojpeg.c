@@ -534,6 +534,19 @@ typedef struct {
     size_t nrstc;
 } ScanChunk;
 
+// x appended to the offsets v (*n of them, room for *cap; grown by doubling): -1 if out of memory.
+static inline int push_offset(size_t **v, size_t *n, size_t *cap, size_t x) {
+    if (*n == *cap) {
+        size_t c = *cap ? 2 * *cap : 64;
+        size_t *more = realloc(*v, c * sizeof **v);
+        if (!more) return -1;
+        *v = more;
+        *cap = c;
+    }
+    (*v)[(*n)++] = x;
+    return 0;
+}
+
 // Bytes are counted by position: a stuffed 0x00 or the 2nd byte of an RST
 // marker belongs to the chunk it lies in, the 0xFF of an RST likewise.
 static void scan_chunk(const uint8_t *d, size_t len, size_t lo, ScanChunk *c) {
@@ -552,11 +565,7 @@ static void scan_chunk(const uint8_t *d, size_t len, size_t lo, ScanChunk *c) {
         } else if (nb >= 0xD0 && nb <= 0xD7) {
             if (i >= c->a) {
 #ifdef NJ_REFERENCE
-                if (c->nrst == c->caprst) {
-                    c->caprst = c->caprst ? c->caprst * 2 : 256;
-                    c->rst = realloc(c->rst, c->caprst * sizeof *c->rst);
-                }
-                c->rst[c->nrst++] = i;
+                (void)push_offset(&c->rst, &c->nrst, &c->caprst, i);   // (out of memory: the old engine misses it)
 #endif
                 c->removed++;
             }
@@ -1918,13 +1927,7 @@ static int nj_decode_own(const uint8_t *data, size_t len, const Output *o, int n
             if (!f) break;
             uint8_t nb = i + 1 < len ? data[i + 1] : 0;
             if (nb >= 0xD0 && nb <= 0xD7) {          // RST: dropped, next interval starts here
-                if (c->nrstc == cap) {
-                    size_t *more = realloc(c->rstc, (cap ? cap * 2 : 64) * sizeof *c->rstc);
-                    if (!more) { *pfail = 1; return; }
-                    c->rstc = more;
-                    cap = cap ? cap * 2 : 64;
-                }
-                c->rstc[c->nrstc++] = (size_t)(out - clean);
+                if (push_offset(&c->rstc, &c->nrstc, &cap, (size_t)(out - clean))) { *pfail = 1; return; }
                 i += 2;
             } else if (nb == 0x00) {
                 *out++ = 0xFF;
@@ -2211,13 +2214,7 @@ static int prog_unstuff(PScan *s, const uint8_t *d) {
         if (nb == 0) {
             *out++ = 0xFF;
         } else {                        // RST (the scan ends at any other marker)
-            if (s->nrst == cap) {
-                size_t *more = realloc(s->rst, (cap ? 2 * cap : 64) * sizeof *s->rst);
-                if (!more) return -1;
-                s->rst = more;
-                cap = cap ? 2 * cap : 64;
-            }
-            s->rst[s->nrst++] = (size_t)(out - s->clean);
+            if (push_offset(&s->rst, &s->nrst, &cap, (size_t)(out - s->clean))) return -1;
         }
     }
     s->clean_len = (size_t)(out - s->clean);
