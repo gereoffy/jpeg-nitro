@@ -311,21 +311,21 @@ static int parse(const uint8_t *d, size_t len, Jpeg *j, int tables, int cs) {
         size_t pos = at + 2;
         switch (m) {
         case 0xC0: case 0xC1: case 0xC2: case 0xC3: case 0xC5: case 0xC6: case 0xC7:
-        case 0xC9: case 0xCA: case 0xCB: case 0xCD: case 0xCE: case 0xCF:
-            if (sl < 6) return -1;
-            baseline = (m == 0xC0 || m == 0xC1) && (seg[0] == 8 || seg[0] == 12);
-            fi->bits = seg[0];
-            progressive = m == 0xC2 && seg[0] == 8;
-            fi->height = (int)be16(seg + 1);
-            fi->width = (int)be16(seg + 3);
-            fi->ncomp = seg[5];
+        case 0xC9: case 0xCA: case 0xCB: case 0xCD: case 0xCE: case 0xCF: {   // SOFn (jpeg_is_sof)
+            JpegSof f;
+            if (jpeg_sof(seg, sl, &f)) return -1;
+            baseline = (m == 0xC0 || m == 0xC1) && (f.prec == 8 || f.prec == 12);
+            fi->bits = f.prec;
+            progressive = m == 0xC2 && f.prec == 8;
+            fi->height = f.height;
+            fi->width = f.width;
+            fi->ncomp = f.ncomp;
             if (fi->ncomp != 1 && fi->ncomp != 3 && fi->ncomp != 4) { fi->ncomp = fi->ncomp > 3 ? 3 : fi->ncomp; baseline = progressive = 0; }
-            if (sl < 6 + 3 * (size_t)seg[5]) return -1;
             for (int c = 0; c < fi->ncomp; c++) {
-                comp_id[c] = seg[6 + 3 * c];
-                j->cq[c] = seg[8 + 3 * c] & 3;
-                fi->h[c] = seg[7 + 3 * c] >> 4;
-                fi->v[c] = seg[7 + 3 * c] & 15;
+                comp_id[c] = f.comp[3 * c];
+                j->cq[c] = f.comp[3 * c + 2] & 3;
+                fi->h[c] = f.comp[3 * c + 1] >> 4;
+                fi->v[c] = f.comp[3 * c + 1] & 15;
                 if (fi->h[c] < 1 || fi->h[c] > 4 || fi->v[c] < 1 || fi->v[c] > 4) baseline = progressive = 0;
             }
             if (L + 2 > sizeof sof) return -1;
@@ -333,6 +333,7 @@ static int parse(const uint8_t *d, size_t len, Jpeg *j, int tables, int cs) {
             sof_len = L + 2;
             have_sof = 1;
             break;
+        }
         case 0xC4: {   // DHT
             size_t q = 0;
             while (q + 17 <= sl) {

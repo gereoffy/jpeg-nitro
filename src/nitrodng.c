@@ -824,13 +824,13 @@ int ndng_ljpeg_info(const uint8_t *d, size_t n, int *w, int *h, int *nc, int *pr
         size_t sl;
         unsigned m = jw_next(&jw, &s, &sl, NULL);
         if (!m || m == 0xDA) return -1;   // (no frame header before the scan)
-        size_t l = sl + 2;
-        if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) {   // a frame header: SOF3 is the lossless one
-            if (m != 0xC3 || l < 8) return -1;
-            *prec = s[0];
-            *h = (int)be16(s + 1);
-            *w = (int)be16(s + 3);
-            *nc = s[5];
+        JpegSof f;
+        if (jpeg_is_sof(m)) {   // a frame header: SOF3 is the lossless one
+            if (m != 0xC3 || jpeg_sof(s, sl, &f) < 0) return -1;
+            *prec = f.prec;
+            *h = f.height;
+            *w = f.width;
+            *nc = f.ncomp;
             return *nc >= 1 && *nc <= 4 && *prec >= 2 && *prec <= 16 && *w > 0 && *h > 0 ? 0 : -1;
         }
     }
@@ -853,15 +853,16 @@ static int ljpeg_decode(const uint8_t *d, size_t n, uint16_t *out, int tw, int t
         size_t l = sl + 2;
         const uint8_t *scan = d + jw.pos;           // (after an SOS: its entropy-coded data)
         if (m == 0xC3) {   // SOF3
-            if (l < 8) goto out;
-            prec = s[0];
-            h = (int)be16(s + 1);
-            w = (int)be16(s + 3);
-            nc = s[5];
-            if (nc < 1 || nc > 4 || l < 8 + 3 * (size_t)nc) goto out;
+            JpegSof f;
+            if (jpeg_sof(s, sl, &f)) goto out;
+            prec = f.prec;
+            h = f.height;
+            w = f.width;
+            nc = f.ncomp;
+            if (nc < 1 || nc > 4) goto out;
             for (int c = 0; c < nc; c++) {
-                comp_id[c] = s[6 + 3 * c];
-                if (s[7 + 3 * c] != 0x11) goto out;   // (no subsampling)
+                comp_id[c] = f.comp[3 * c];
+                if (f.comp[3 * c + 1] != 0x11) goto out;   // (no subsampling)
             }
         } else if (m == 0xC4) {   // DHT
             size_t q = 0;

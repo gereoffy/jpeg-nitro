@@ -481,11 +481,11 @@ static int jpeg_frame(const uint8_t *s, size_t n, int *sof, int *prec) {
         size_t sl;
         unsigned m = jw_next(&jw, &seg, &sl, NULL);   // (jpeg_markers.h: garbage and fill bytes skipped)
         if (!m || m == 0xDA) return -1;               // (no frame header before the scan)
-        size_t l = sl + 2;
-        if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) {
-            if (l < 8) return -1;
+        JpegSof f;
+        if (jpeg_is_sof(m)) {
+            if (jpeg_sof(seg, sl, &f) < 0) return -1;
             *sof = m;
-            *prec = seg[0];
+            *prec = f.prec;
             return 0;
         }
     }

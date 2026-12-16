@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 A'rpi - part of jpeg-nitro (https://github.com/gereoffy/jpeg-nitro)
-// jpeg_markers.h (internal): walking a JPEG stream's marker segments - shared by nitrojpeg, nitrodng (lossless
+// jpeg_markers.h (internal): walking a JPEG stream's marker segments, and reading its frame header - shared by nitrojpeg, nitrodng (lossless
 // JPEG), nitrodicom and the macOS viewer. As forgiving as nitrojpeg always was (show what can be decoded): bytes
 // between segments that are not a marker are skipped, fill bytes (0xFF) too; SOI, TEM and RST0..7 carry no length
 // and are passed over. Header-only.
@@ -44,4 +44,25 @@ static inline unsigned jw_next(JpegWalk *w, const uint8_t **seg, size_t *sl, siz
         w->pos = pos + L;
         return m;
     }
+}
+
+// A frame marker: SOF0 .. SOF15 (0xC0 .. 0xCF but DHT 0xC4, JPG 0xC8 and DAC 0xCC).
+static inline int jpeg_is_sof(unsigned m) { return m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC; }
+
+// A frame header (an SOFn segment).
+typedef struct {
+    int prec, height, width, ncomp;   // bits per sample, lines, samples per line, components
+    const uint8_t *comp;              // ncomp x 3 bytes: id, H << 4 | V (sampling factors), quantisation table
+} JpegSof;
+
+// Reads a frame header from its segment (jw_next's *seg, *sl): 0; 1 if its component bytes are cut off (all but
+// comp read); -1 if it is too short for even that.
+static inline int jpeg_sof(const uint8_t *seg, size_t sl, JpegSof *f) {
+    if (sl < 6) return -1;
+    f->prec = seg[0];
+    f->height = (int)be16(seg + 1);
+    f->width = (int)be16(seg + 3);
+    f->ncomp = seg[5];
+    f->comp = seg + 6;
+    return sl < 6 + 3 * (size_t)f->ncomp ? 1 : 0;
 }
