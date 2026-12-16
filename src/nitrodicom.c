@@ -154,14 +154,16 @@ static void child(int ctx, uint32_t tag, int *first, int *rest) {
 
 static size_t walk(Parse *P, size_t pos, size_t end, int ex, int be, int ctx, int depth, int in_item);
 
-// a sequence's items from pos; undefined: up to its delimiter, else to end. Returns where it ends.
-static size_t sequence(Parse *P, size_t pos, size_t end, int ex, int be, int first, int rest, int depth, int undefined) {
+// A sequence's items from pos: up to its delimiter (undefined length), else to end. Returns where it ends. Something
+// other than an item (damage) returns end: after a sequence of undefined length the rest of the data set is not read,
+// and a picture after it is not shown rather than guessed at (a medical picture).
+static size_t sequence(Parse *P, size_t pos, size_t end, int ex, int be, int first, int rest, int depth) {
     if (depth >= MAX_DEPTH) return end;
     for (int item = 0; pos + 8 <= end; item++) {
         const uint8_t *p = P->d + pos;
         uint32_t tag = rd16(p, be) << 16 | rd16(p + 2, be), len = rd32(p + 4, be);
         if (tag == 0xFFFEE0DD) return pos + 8;
-        if (tag != 0xFFFEE000) return undefined ? end : end;   // (not an item: damaged)
+        if (tag != 0xFFFEE000) return end;
         int ctx = item ? rest : first;
         if (len == 0xFFFFFFFF) {
             pos = walk(P, pos + 8, end, ex, be, ctx, depth + 1, 1);
@@ -223,7 +225,7 @@ static size_t walk(Parse *P, size_t pos, size_t end, int ex, int be, int ctx, in
             int first, rest;
             child(ctx, tag, &first, &rest);
             int un = vr == ('U' << 8 | 'N');   // (a sequence of unknown VR: its elements are implicit, little endian)
-            pos = sequence(P, val, end, un ? 0 : ex, un ? 0 : be, first, rest, depth, 1);
+            pos = sequence(P, val, end, un ? 0 : ex, un ? 0 : be, first, rest, depth);
             continue;
         }
         if (len > end - val) {   // cut short (the start of a file: the pixel data may be the rest)
@@ -233,7 +235,7 @@ static size_t walk(Parse *P, size_t pos, size_t end, int ex, int be, int ctx, in
         if (ctx != C_SKIP) {
             int first, rest;
             child(ctx, tag, &first, &rest);
-            if (first != C_SKIP) sequence(P, val, val + len, ex, be, first, rest, depth, 0);
+            if (first != C_SKIP) sequence(P, val, val + len, ex, be, first, rest, depth);
             else element(P, ctx, tag, vr, val, len, mbe);
         }
         pos = val + (size_t)len;
