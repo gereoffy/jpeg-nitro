@@ -1629,7 +1629,7 @@ static int boxes(Jpx *j, const uint8_t *p, size_t len, const uint8_t **stream, s
     return 0;
 }
 static int channels(Jpx *j, njpx_image *out) {
-    int n = j->nc, precision[NJPX_MAX_COMPS], map[NJPX_MAX_COMPS], col[NJPX_MAX_COMPS], order[NJPX_MAX_COMPS];
+    int n = j->nc, precision[NJPX_MAX_COMPS], sgn[NJPX_MAX_COMPS], map[NJPX_MAX_COMPS], col[NJPX_MAX_COMPS], order[NJPX_MAX_COMPS];
     size_t coff[NJPX_MAX_COMPS], rowbytes = 0; int entries = 0, columns = 0;
     // In a PDF, /ColorSpace takes precedence over JP2's colour specification, including
     // a palette. /Indexed needs the original indices, not palette-expanded RGB values.
@@ -1678,6 +1678,7 @@ static int channels(Jpx *j, njpx_image *out) {
             if (type) col[c] = (int)pc;
         }
         precision[c] = col[c] < 0 ? j->prec[map[c]] : (j->palette[3 + col[c]] & 127) + 1;
+        sgn[c] = col[c] < 0 ? j->sign[map[c]] : j->palette[3 + col[c]] >> 7;
     }
     if (j->cdef) {
         if (j->dlen < 2 || j->dlen != 2u + 6u * be16(j->cdef)) return -1;
@@ -1720,7 +1721,7 @@ static int channels(Jpx *j, njpx_image *out) {
         jfree(j, j->output); j->output = p;
     }
     out->width = j->xs - j->x0; out->height = j->ys - j->y0; out->ncomp = n;
-    for (int c = 0; c < n; c++) out->precision[c] = precision[order[c]];
+    for (int c = 0; c < n; c++) out->precision[c] = precision[order[c]], out->is_signed[c] = sgn[order[c]];
     out->colorspace = j->colorspace; out->alpha = j->alpha; out->premultiplied = j->premult;
     out->samples = j->output; j->output = NULL;
     return 0;

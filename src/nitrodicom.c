@@ -608,9 +608,7 @@ static int frame_get(const uint8_t *d, size_t n, const ndcm_info *in, int frame,
             if (!f->jpx.damaged && f->jpx.width == in->width && f->jpx.height == in->height && f->jpx.ncomp == in->spp) {
                 // the codestream says how many bits and whether signed (SIZ: Ssiz of the first component);
                 // nitrojpx gives signed samples moved up by half their range: back to two's complement
-                size_t siz = 0;
-                while (siz + 44 < sl && siz < 4096 && !(s[siz] == 0xFF && s[siz + 1] == 0x4F && s[siz + 2] == 0xFF && s[siz + 3] == 0x51)) siz++;
-                int sgn = siz + 44 < sl && siz < 4096 ? s[siz + 42] >> 7 : in->is_signed, prec = f->jpx.precision[0];
+                int sgn = f->jpx.is_signed[0], prec = f->jpx.precision[0];
                 if (sgn && prec >= 1 && prec <= 16) {
                     uint16_t flip = (uint16_t)(1u << (prec - 1));
                     for (size_t i = 0; i < px * (size_t)in->spp; i++) f->jpx.samples[i] ^= flip;

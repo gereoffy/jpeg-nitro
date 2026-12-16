@@ -46,6 +46,7 @@ enum { NJPX_IMAGE = 4 };
 typedef struct {
     int width, height, ncomp;
     int precision[NJPX_MAX_COMPS];
+    int is_signed[NJPX_MAX_COMPS];   // the codestream's signed components (a palette's: its column's), biased below
     int colorspace;
     int alpha;                  // -1: no opacity channel; otherwise its index in samples
     int premultiplied;          // channel definition type 2 (associated opacity)
