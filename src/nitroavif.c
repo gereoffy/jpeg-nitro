@@ -286,6 +286,20 @@ static uint8_t *join(const uint8_t *data, const size_t *off, const size_t *len, 
     return b;
 }
 
+// A picture and, when alpha, its opacity picture (threads: dav1d's; op: the operating point), both at least w x h.
+// Returns 0 with both held; otherwise neither is.
+static int av1_pictures(const uint8_t *cd, size_t cn, const uint8_t *ad, size_t an, int alpha, int threads, int op,
+                        int w, int h, Dav1dPicture *p, Dav1dPicture *a) {
+    if (av1_picture(cd, cn, threads, op, p)) return -1;
+    int ok = p->p.w >= w && p->p.h >= h;
+    if (ok && alpha) {
+        ok = !av1_picture(ad, an, threads, op, a) && a->p.w >= w && a->p.h >= h;
+        if (!ok && a->data[0]) dav1d_picture_unref(a);
+    }
+    if (!ok) dav1d_picture_unref(p);
+    return ok ? 0 : -1;
+}
+
 int na_decode(const uint8_t *data, size_t len, const na_info *in, uint8_t *bgrx, size_t pitch, int nthreads) {
     (void)len;
     _Atomic int failed = 0;
@@ -293,25 +307,21 @@ int na_decode(const uint8_t *data, size_t len, const na_info *in, uint8_t *bgrx,
     const int W = in->width, H = in->height, cx = in->crop_x, cy = in->crop_y;
     if (in->ntiles == 1) {   // one picture: dav1d's threads, then the rows in parallel
         Dav1dPicture p, a;
-        int dt = nthreads <= 0 ? 0 : nthreads, ok = 0;
+        int dt = nthreads <= 0 ? 0 : nthreads;
         const uint8_t *cd = data + in->tile_off[0], *ad = data + in->alpha_off[0];
         size_t cn = in->tile_len[0], an = in->alpha_len[0];
         uint8_t *cj = in->cpieces ? join(data, in->cpiece_off, in->cpiece_len, in->cpieces, &cn) : NULL;
         uint8_t *aj = in->alpha && in->apieces ? join(data, in->apiece_off, in->apiece_len, in->apieces, &an) : NULL;
         if (cj) cd = cj;
         if (aj) ad = aj;
-        if ((in->cpieces && !cj) || (in->alpha && in->apieces && !aj) || av1_picture(cd, cn, dt, in->op, &p)) {
+        if ((in->cpieces && !cj) || (in->alpha && in->apieces && !aj) ||
+            av1_pictures(cd, cn, ad, an, in->alpha, dt, in->op, cx + W, cy + H, &p, &a)) {
             free(cj);
             free(aj);
             return -1;
         }
-        ok = p.p.w >= cx + W && p.p.h >= cy + H;
-        if (ok && in->alpha) {
-            ok = !av1_picture(ad, an, dt, in->op, &a) && a.p.w >= cx + W && a.p.h >= cy + H;
-            if (!ok && a.data[0]) dav1d_picture_unref(&a);
-        }
         Csp c;
-        if (ok && !csp(in, &p, in->alpha ? &a : NULL, &c)) {
+        if (!csp(in, &p, in->alpha ? &a : NULL, &c)) {
             const int band = 16;
             const Dav1dPicture *pp = &p, *ap = in->alpha ? &a : NULL;
             const Csp *cp = &c;
@@ -325,7 +335,7 @@ int na_decode(const uint8_t *data, size_t len, const na_info *in, uint8_t *bgrx,
             failed = 1;
         }
         dav1d_picture_unref(&p);
-        if (ok && in->alpha) dav1d_picture_unref(&a);
+        if (in->alpha) dav1d_picture_unref(&a);
         free(cj);
         free(aj);
         return failed ? -1 : 0;
@@ -336,19 +346,18 @@ int na_decode(const uint8_t *data, size_t len, const na_info *in, uint8_t *bgrx,
         int x0 = MAX(gx, cx), x1 = MIN(gx + in->tile_w, cx + W), y0 = MAX(gy, cy), y1 = MIN(gy + in->tile_h, cy + H);
         if (x0 >= x1 || y0 >= y1 || atomic_load(pfailed)) return;
         Dav1dPicture p, a;
-        if (av1_picture(data + in->tile_off[t], in->tile_len[t], 1, in->op, &p)) { atomic_store(pfailed, 1); return; }
-        int ok = p.p.w >= x1 - gx && p.p.h >= y1 - gy, ha = 0;
-        if (ok && in->alpha) {   // (ha: decoded, to be released even if its size is wrong)
-            ha = !av1_picture(data + in->alpha_off[t], in->alpha_len[t], 1, in->op, &a);
-            ok = ha && a.p.w >= x1 - gx && a.p.h >= y1 - gy;
+        if (av1_pictures(data + in->tile_off[t], in->tile_len[t], data + in->alpha_off[t], in->alpha_len[t], in->alpha, 1,
+                         in->op, x1 - gx, y1 - gy, &p, &a)) {
+            atomic_store(pfailed, 1);
+            return;
         }
         Csp c;
-        if (!ok || csp(in, &p, in->alpha ? &a : NULL, &c) ||
+        if (csp(in, &p, in->alpha ? &a : NULL, &c) ||
             convert(&p, in->alpha ? &a : NULL, &c, x0 - gx, y0 - gy, x1 - x0, y1 - y0, bgrx + pitch * (size_t)(y0 - cy) + (size_t)(x0 - cx) * 4,
                     pitch))
             atomic_store(pfailed, 1);
         dav1d_picture_unref(&p);
-        if (ha) dav1d_picture_unref(&a);
+        if (in->alpha) dav1d_picture_unref(&a);
     };
     nitro_parallel_n((size_t)in->ntiles, nthreads, body);
     return atomic_load(&failed) ? -1 : 0;
