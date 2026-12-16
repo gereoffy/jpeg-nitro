@@ -76,8 +76,11 @@ static int call_workers(int nthreads) {
     return nthreads == 1 ? 1 : 0;
 }
 
+// The workers this call may use: its own limit, else nj_set_max_workers's, else `otherwise`.
+static int call_limit(int otherwise) { return t_workers > 0 ? t_workers : g_max_workers > 0 ? g_max_workers : otherwise; }
+
 static void parallel_for(size_t n, void (^body)(size_t)) {
-    int w = t_workers > 0 ? t_workers : g_max_workers > 0 ? g_max_workers : nitro_ncpu();
+    int w = call_limit(nitro_ncpu());
     if ((size_t)w >= n) {
         nitro_parallel(n, body);
         return;
@@ -1992,7 +1995,7 @@ static int nj_decode_own(const uint8_t *data, size_t len, const Output *o, int n
         // (32 x CPUs: ~200 KB of coefficients each in a photo; fewer for a small file, see CHUNK_BYTES)
         const int cpus = nitro_ncpu(), Cmost = (int)(clean_len / CHUNK_BYTES < (size_t)(32 * cpus) ? clean_len / CHUNK_BYTES + 1 : 32 * cpus);
         const int C = g_chunks > 0 ? g_chunks : Cmost;
-        const int Wset = t_workers > 0 ? t_workers : g_max_workers > 0 ? g_max_workers : cpus;
+        const int Wset = call_limit(cpus);
         const int W = Wset < C ? Wset : C;
         Chunk *ch = calloc(C, sizeof *ch);
         if (!ch) goto out;
@@ -2615,7 +2618,7 @@ static int nj_decode_prog(const Jpeg *j, const uint8_t *data, size_t len, const 
     // 4 workers at most unless nj_set_max_workers says a number: the longest scan is about a
     // quarter to a third of the work, so more can't be kept busy; they only cost (i9 and M1:
     // 7% faster than all cores, small web images 30%; 24 MP the same from 4 to 16)
-    const int W = t_workers > 0 ? MIN(t_workers, 4) : g_max_workers > 0 ? g_max_workers : MIN(nitro_ncpu(), 4);
+    const int W = t_workers > 0 ? MIN(t_workers, 4) : call_limit(MIN(nitro_ncpu(), 4));
     Prog *const p = P;
     parallel_for((size_t)W, ^(size_t w) { (void)w; prog_worker(p); });
     pthread_cond_destroy(&P->cv);
