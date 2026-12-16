@@ -873,6 +873,16 @@ static inline uint32_t ht_sample(HtFwd *ms, uint32_t inf, int bit, uint32_t U_q,
     return w << 31 | (v + 2) << (p - 1);
 }
 
+// ht_decode's scratch for a code-block of width x height, in uint16_t: *zeroed of them cleared before each use
+// (the quads' and the magnitude exponents' rows), the whole is returned.
+static size_t ht_scratch(int width, int height, size_t *zeroed) {
+    int sstr = ((width + 2) + 7) & ~7, mstr = ((((width + 3) >> 2) + 2) + 7) & ~7;
+    size_t need = (size_t)sstr * ((height + 1) / 2 + 2);
+    if ((size_t)mstr * ((height + 3) / 4 + 2) > need) need = (size_t)mstr * ((height + 3) / 4 + 2);
+    *zeroed = need;
+    return need + (size_t)(width / 2 + 8) * 2 + (size_t)(width / 4 + 8);
+}
+
 // out: w x h samples (stride), sign and magnitude as above (bit 30: the band's top plane when zbp is 0
 // and its Mb 31). data: the cleanup segment (lcup bytes), then the refinement one (len2). 0, or -1.
 static int ht_decode(const uint8_t *data, int lcup, int len2, int passes, int zbp, uint32_t *out,
@@ -884,9 +894,8 @@ static int ht_decode(const uint8_t *data, int lcup, int len2, int passes, int zb
     int scup = (data[lcup - 1] << 4) + (data[lcup - 2] & 15);
     if (scup < 2 || scup > lcup || scup > 4079) return -1;
     int sstr = ((width + 2) + 7) & ~7, mstr = ((((width + 3) >> 2) + 2) + 7) & ~7;
-    size_t need = (size_t)sstr * ((height + 1) / 2 + 2);
-    if ((size_t)mstr * ((height + 3) / 4 + 2) > need) need = (size_t)mstr * ((height + 3) / 4 + 2);
-    if (need + (size_t)(width / 2 + 8) * 2 + (size_t)(width / 4 + 8) > scratch_n) return -1;
+    size_t need;
+    if (ht_scratch(width, height, &need) > scratch_n) return -1;
     memset(scratch, 0, need * sizeof(uint16_t));
     uint32_t mmsbp2 = (uint32_t)zbp + 2;
     // 1. the quads' significance, EMB and U: MEL and VLC (from the end of the segment backwards)
@@ -1145,10 +1154,7 @@ static int ht_block(Jpx *j, const Block *cb, const Band *b, const Coding *co, vo
     if (!s1 || s1->first || s1->passes != 1 || (s2 && s2->next) || s1->len < 2 || s1->len > 65535 || (s2 && s2->len > 2047)) return 1;
     int w = cb->x1 - cb->x0, h = cb->y1 - cb->y0, len1 = (int)s1->len, len2 = s2 ? (int)s2->len : 0;
     int passes = 1 + (s2 ? s2->passes : 0);
-    int sstr = ((w + 2) + 7) & ~7, mstr = ((((w + 3) >> 2) + 2) + 7) & ~7;
-    size_t need = (size_t)sstr * ((h + 1) / 2 + 2);
-    if ((size_t)mstr * ((h + 3) / 4 + 2) > need) need = (size_t)mstr * ((h + 3) / 4 + 2);
-    size_t nscratch = need + (size_t)(w / 2 + 8) * 2 + (size_t)(w / 4 + 8), rows = (size_t)((h + 3) & ~3);
+    size_t zeroed, nscratch = ht_scratch(w, h, &zeroed), rows = (size_t)((h + 3) & ~3);
     uint8_t *data = jalloc(j, (size_t)len1 + len2 + 8);
     uint32_t *out = jalloc(j, (size_t)w * rows * sizeof(uint32_t));
     uint16_t *scratch = jalloc(j, nscratch * sizeof(uint16_t));
