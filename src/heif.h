@@ -90,21 +90,19 @@ static inline Item *item(Heif *h, uint32_t id) {
     return NULL;
 }
 
-// A property of an item by type (NULL if it has none).
-static inline const Box *prop(Heif *h, const Item *it, const char *type) {
-    for (int i = 0; i < it->nprops; i++) {
-        int x = it->props[i];
-        if (x >= 1 && x <= h->nprops && h->props[x - 1].type == FOURCC(type)) return &h->props[x - 1];
-    }
-    return NULL;
-}
-
+// The index (from 1) of an item's property by type; 0 if it has none.
 static inline int prop_index(Heif *h, const Item *it, const char *type) {
     for (int i = 0; i < it->nprops; i++) {
         int x = it->props[i];
         if (x >= 1 && x <= h->nprops && h->props[x - 1].type == FOURCC(type)) return x;
     }
     return 0;
+}
+
+// A property of an item by type (NULL if it has none).
+static inline const Box *prop(Heif *h, const Item *it, const char *type) {
+    int x = prop_index(h, it, type);
+    return x ? &h->props[x - 1] : NULL;
 }
 
 // The bytes of an item (one extent, in the file or in idat).
