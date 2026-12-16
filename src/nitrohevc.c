@@ -176,14 +176,19 @@ static const uint8_t default_inter8[64] = {
     20, 20, 20, 20, 20, 20, 24, 24, 24, 24, 24, 24, 24, 24, 25, 25, 25, 25, 25, 25, 25, 28,
     28, 28, 28, 28, 28, 33, 33, 33, 33, 33, 41, 41, 41, 41, 54, 54, 54, 71, 71, 91};
 
-static void default_scaling(uint8_t s[4][6][65]) {
-    for (int m = 0; m < 6; m++) {
+// One default scaling list (sizeId size, matrixId m): flat 16 for 4x4, Table 7-6 for the others.
+static void default_list(uint8_t s[4][6][65], int size, int m) {
+    if (size == 0) {
         memset(s[0][m], 16, 65);
-        for (int size = 1; size < 4; size++) {
-            memcpy(s[size][m], m < 3 ? default_intra8 : default_inter8, 64);
-            s[size][m][64] = 16;
-        }
+    } else {
+        memcpy(s[size][m], m < 3 ? default_intra8 : default_inter8, 64);
+        s[size][m][64] = 16;
     }
+}
+
+static void default_scaling(uint8_t s[4][6][65]) {
+    for (int m = 0; m < 6; m++)
+        for (int size = 0; size < 4; size++) default_list(s, size, m);
 }
 
 // 7.3.4 scaling_list_data()
@@ -195,11 +200,7 @@ static int parse_scaling_list(Bits *b, uint8_t s[4][6][65]) {
                 uint32_t delta = bits_ue(b);
                 if (delta > (uint32_t)m / (size == 3 ? 3 : 1)) return -1;
                 if (delta == 0) {
-                    if (size == 0) memset(s[0][m], 16, 65);
-                    else {
-                        memcpy(s[size][m], m < 3 ? default_intra8 : default_inter8, 64);
-                        s[size][m][64] = 16;
-                    }
+                    default_list(s, size, m);
                 } else {
                     int ref = m - (int)delta * (size == 3 ? 3 : 1);
                     memcpy(s[size][m], s[size][ref], 65);
