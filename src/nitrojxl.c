@@ -5112,15 +5112,8 @@ int njxl_decode(const uint8_t *data, size_t len, unsigned flags, int format, voi
     return e;
 }
 
-int njxl_size(const uint8_t *data, size_t len, int *width, int *height, int *orientation) {
-    const uint8_t *cs = NULL;
-    size_t cl = 0;
-    if (!data) return -1;
-    if (codestream_magic(data, len)) {
-        cs = data; cl = len;
-    } else if (first_codestream(data, len, &cs, &cl)) {
-        return -1;
-    }
+// The size and orientation from the start of a codestream (cs, cl bytes).
+static int codestream_size(const uint8_t *cs, size_t cl, int *width, int *height, int *orientation) {
     Meta m;
     Br br;
     memset(&m, 0, sizeof m);
@@ -5129,4 +5122,18 @@ int njxl_size(const uint8_t *data, size_t len, int *width, int *height, int *ori
     *width = m.width; *height = m.height;
     if (orientation) *orientation = m.orientation;
     return 0;
+}
+
+int njxl_size(const uint8_t *data, size_t len, int *width, int *height, int *orientation) {
+    const uint8_t *cs = NULL;
+    size_t cl = 0;
+    if (!data) return -1;
+    if (codestream_magic(data, len)) return codestream_size(data, len, width, height, orientation);
+    if (first_codestream(data, len, &cs, &cl)) return -1;
+    if (!codestream_size(cs, cl, width, height, orientation)) return 0;
+    // (headers longer than the first jxlp box: the codestream's parts put together, as far as the data goes)
+    njxl_stream st;
+    int rc = unwrap(data, len, &st, 1) ? -1 : codestream_size(st.data, st.len, width, height, orientation);
+    njxl_stream_free(&st);
+    return rc;
 }
