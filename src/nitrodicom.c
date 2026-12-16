@@ -442,6 +442,17 @@ static inline int host_be(void) {
     return !*(const uint8_t *)&one;
 }
 
+// A codec's output as the frame: n samples of 16 bits in this machine's byte order, pixel by pixel (own: to free, or
+// NULL).
+static void frame16(Frame *f, const uint16_t *p, size_t n, uint16_t *own) {
+    f->p = (const uint8_t *)p;
+    f->own = (uint8_t *)own;
+    f->len = n * 2;
+    f->bytes = 2;
+    f->be = host_be();
+    f->planar = 0;
+}
+
 // RLE (PS3.5 G): a header of 16 numbers (the segments' count and offsets), a segment for every
 // byte of a sample (the most significant first, of each component in turn), PackBits coded.
 static int rle(const uint8_t *s, size_t sl, const ndcm_info *in, Frame *f) {
@@ -562,11 +573,7 @@ static int frame_get(const uint8_t *d, size_t n, const ndcm_info *in, int frame,
                     }
                 }
                 free(other);
-                f->p = f->own = (uint8_t *)out;
-                f->len = px * (size_t)nc * 2;
-                f->bytes = 2;
-                f->be = host_be();
-                f->planar = 0;
+                frame16(f, out, px * (size_t)nc, out);
                 if (prec < f->stored + f->shift) f->stored = prec, f->shift = 0;   // (fewer bits than the data set says)
                 rc = 0;
             } else free(out);
@@ -581,11 +588,7 @@ static int frame_get(const uint8_t *d, size_t n, const ndcm_info *in, int frame,
             int ok = out && !njxl_decode(s, sl, nthreads == 1 ? NJXL_SINGLE_THREAD : 0, NJXL_SAMPLES16, out, (size_t)in->width * in->spp * 2, &di);
             if (ok) { ok = !di.damaged; njxl_info_free(&di); }
             if (ok) {
-                f->p = f->own = (uint8_t *)out;
-                f->len = px * (size_t)in->spp * 2;
-                f->bytes = 2;
-                f->be = host_be();
-                f->planar = 0;
+                frame16(f, out, px * (size_t)in->spp, out);
                 f->ycc = 0;
                 if (ji.bits < f->stored + f->shift) f->stored = ji.bits, f->shift = 0;   // (fewer bits than the data set says)
                 rc = 0;
@@ -607,11 +610,7 @@ static int frame_get(const uint8_t *d, size_t n, const ndcm_info *in, int frame,
                     uint16_t flip = (uint16_t)(1u << (prec - 1));
                     for (size_t i = 0; i < px * (size_t)in->spp; i++) f->jpx.samples[i] ^= flip;
                 }
-                f->p = (const uint8_t *)f->jpx.samples;
-                f->len = px * (size_t)in->spp * 2;
-                f->bytes = 2;
-                f->be = host_be();
-                f->planar = 0;
+                frame16(f, f->jpx.samples, px * (size_t)in->spp, NULL);
                 // (signed when either says so: a codestream or a data set that says unsigned of a CT's values is wrong)
                 f->stored = prec, f->shift = 0, f->is_signed = sgn || in->is_signed;
                 rc = 0;
@@ -628,11 +627,7 @@ static int frame_get(const uint8_t *d, size_t n, const ndcm_info *in, int frame,
             uint16_t *buf = malloc(pw * (size_t)fi.plane_h[0] * 2 + 64), *planes[4] = {buf, NULL, NULL, NULL};
             if (buf && !nj_decode_planes16(s, sl, &fi, planes, pitches, nthreads, NULL)) {
                 for (int y = 1; y < in->height; y++) memmove(buf + (size_t)y * in->width, buf + (size_t)y * pw, (size_t)in->width * 2);
-                f->p = f->own = (uint8_t *)buf;
-                f->len = px * 2;
-                f->bytes = 2;
-                f->be = host_be();
-                f->planar = 0;
+                frame16(f, buf, px, buf);
                 if (12 < f->stored + f->shift) f->stored = 12, f->shift = 0;   // (fewer bits than the data set says)
                 buf = NULL;
                 rc = 0;
