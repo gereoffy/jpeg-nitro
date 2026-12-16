@@ -3551,12 +3551,17 @@ static int modular_group(Frame *f, Br *br, int x0, int y0, int xs, int ys, int m
 // An incomplete LF group: last usable data before the error.
 enum { LF_NOT_READ = 1, LF_COLOR_ONLY, LF_CHANNELS_READ };
 
+// An LF group's 8x8 blocks: bxs x bys of them from bx0, by0.
+static void lf_rect(const FrameHeader *h, int lfg, int *bx0, int *by0, int *bxs, int *bys) {
+    *bx0 = lfg % h->lfgx * h->gdim, *by0 = lfg / h->lfgx * h->gdim;
+    *bxs = imin(h->gdim, h->bw - *bx0), *bys = imin(h->gdim, h->bh - *by0);
+}
+
 static int lf_group(Frame *f, int lfg, int *progress) {
     FrameHeader *h = &f->h;
     Br *br = sec_lfgroup(f, lfg);
-    int gx = lfg % h->lfgx, gy = lfg / h->lfgx;
-    int bx0 = gx * h->gdim, by0 = gy * h->gdim;
-    int bxs = imin(h->gdim, h->bw - bx0), bys = imin(h->gdim, h->bh - by0);
+    int bx0, by0, bxs, bys;
+    lf_rect(h, lfg, &bx0, &by0, &bxs, &bys);
     uint32_t nlf = (uint32_t)h->nlfgroups;
     if (!h->modular && !h->use_lf_frame) {   // VarDCT LF
         int extra = (int)br_u(br, 2);
@@ -3607,7 +3612,7 @@ static int lf_group(Frame *f, int lfg, int *progress) {
         modular_free(&g);
         *progress = LF_COLOR_ONLY;
     }
-    TRY(modular_group(f, br, gx * h->gdim * 8, gy * h->gdim * 8, h->gdim * 8, h->gdim * 8, 3, 1000, 1 + nlf + (uint32_t)lfg));
+    TRY(modular_group(f, br, bx0 * 8, by0 * 8, h->gdim * 8, h->gdim * 8, 3, 1000, 1 + nlf + (uint32_t)lfg));
     *progress = LF_CHANNELS_READ;
     if (!h->modular) {   // HF metadata
         uint32_t count = br_u(br, ceil_log2((uint64_t)bxs * bys)) + 1;
@@ -3671,8 +3676,8 @@ static int lf_group(Frame *f, int lfg, int *progress) {
 static void lf_lost(Frame *f, int lfg) {
     const FrameHeader *h = &f->h;
     if (h->modular) return;
-    int bx0 = lfg % h->lfgx * h->gdim, by0 = lfg / h->lfgx * h->gdim;
-    int bxs = imin(h->gdim, h->bw - bx0), bys = imin(h->gdim, h->bh - by0);
+    int bx0, by0, bxs, bys;
+    lf_rect(h, lfg, &bx0, &by0, &bxs, &bys);
     for (int y = 0; y < bys; y++) {
         size_t o = (size_t)(by0 + y) * h->bw + bx0;
         memset(f->acs + o, 0x80, (size_t)bxs);
