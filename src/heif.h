@@ -244,21 +244,27 @@ static inline int parse_iprp(Heif *h, const Box *b) {
 // ---------------------------------------------------------------------------
 // what nitroheic and nitroavif do alike
 
+// 1 if the file's ftyp box names one of the brands (NULL-terminated): as its major brand, or (after the
+// version) as a compatible one
+static inline int heif_brand(const uint8_t *d, size_t len, const char *const *brands) {
+    Box ftyp;
+    size_t o = 0;
+    if (!next_box(d, &o, len, &ftyp) || ftyp.type != FOURCC("ftyp")) return 0;
+    for (size_t p = ftyp.start; p + 4 <= ftyp.end; p += 4)
+        for (int k = 0; p != ftyp.start + 4 && brands[k]; k++)
+            if (be32(d + p) == FOURCC(brands[k])) return 1;
+    return 0;
+}
+
 // Opens a HEIF file: one of the brands (NULL-terminated) in ftyp, the meta box's items, locations
 // and properties into h; *iref the item references box (end 0: none), *primary the primary item's
 // id (an item of the file). -1 if it is not such a file or is damaged.
 static inline int heif_open(Heif *h, const uint8_t *d, size_t len, const char *const *brands, Box *iref, uint32_t *primary) {
     h->d = d;
     h->len = len;
-    Box ftyp, meta, hdlr, pitm, iinf, iloc, iprp;
-    size_t o = 0;
+    Box meta, hdlr, pitm, iinf, iloc, iprp;
     memset(iref, 0, sizeof *iref);
-    if (!next_box(d, &o, len, &ftyp) || ftyp.type != FOURCC("ftyp")) return -1;
-    int brand = 0;   // the major brand, or (after the version) a compatible one
-    for (size_t p = ftyp.start; p + 4 <= ftyp.end; p += 4)
-        for (int k = 0; p != ftyp.start + 4 && brands[k]; k++)
-            if (be32(d + p) == FOURCC(brands[k])) brand = 1;
-    if (!brand || !find_box(d, 0, len, "meta", &meta) || meta.end - meta.start < 4) return -1;
+    if (!heif_brand(d, len, brands) || !find_box(d, 0, len, "meta", &meta) || meta.end - meta.start < 4) return -1;
     size_t ms = meta.start + 4;
     if (!find_box(d, ms, meta.end, "hdlr", &hdlr) || hdlr.end - hdlr.start < 12 ||
         be32(d + hdlr.start + 8) != FOURCC("pict"))

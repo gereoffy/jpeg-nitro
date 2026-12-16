@@ -525,8 +525,9 @@ int nv_decode(uint8_t *data, size_t *len, int raw_orientation, int raw_read, con
     } else if (n >= 12 && !memcmp(data + 4, "ftyp", 4)) {
         nh_info hi;   // HEIC: its HEVC tiles decoded in parallel (nitroheic: nitrohevc if built with it,
                       // make NITROHEVC=1; else VideoToolbox on macOS)
-        if (nh_read_info(data, n, &hi)) {
-            img->error = "Unsupported HEIC";
+        static const char *const avif[] = {"avif", "avis", NULL};
+        if (nh_read_info(data, n, &hi)) {   // (not a HEIC nitroheic reads: named by what the file says it is)
+            img->error = nh_has_brand(data, n, avif) ? "Unsupported AVIF" : "Unsupported HEIC";
         } else if (!nh_decoder()) {
             img->error = "HEIC: no HEVC decoder in this build (make NITROHEVC=1)";   // (the system's then)
         } else if (hi.plane_w[0] > mt || hi.plane_h[0] > mt) {
@@ -552,7 +553,7 @@ int nv_decode(uint8_t *data, size_t *len, int raw_orientation, int raw_read, con
 #ifdef NV_DAV1D
         na_info ai;   // AVIF: AV1 through dav1d, our colour conversion (in parallel)
         if (na_read_info(data, n, &ai)) {
-            if (!strcmp(img->error, "Unsupported HEIC")) img->error = "Unsupported AVIF";
+            // (not an AVIF nitroavif reads: the HEIC branch's message stands)
         } else if (ai.width > mt || ai.height > mt) {
             img->error = "Unsupported AVIF (too large)";
         } else {

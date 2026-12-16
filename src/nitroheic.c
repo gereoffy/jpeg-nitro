@@ -21,6 +21,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+int nh_has_brand(const uint8_t *data, size_t len, const char *const *brands) { return heif_brand(data, len, brands); }
+
 int nh_read_info(const uint8_t *d, size_t len, nh_info *info) {
     Heif *h = calloc(1, sizeof *h);   // (big: not on the stack)
     if (!h) return -1;

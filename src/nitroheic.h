@@ -41,6 +41,10 @@ typedef struct {
 // VideoToolbox); without one nh_decode_planes fails, and the caller uses the system's decoder.
 int nh_decoder(void);
 
+// 1 if the file's ftyp box names one of the brands (NULL-terminated, e.g. {"avif", "avis", NULL}), as its
+// major brand or a compatible one: what kind of HEIF file it says it is.
+int nh_has_brand(const uint8_t *data, size_t len, const char *const *brands);
+
 // Parses the HEIF structure. Returns 0 if nitroheic can decode the primary image.
 int nh_read_info(const uint8_t *data, size_t len, nh_info *info);
 
