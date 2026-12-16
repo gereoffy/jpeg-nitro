@@ -50,6 +50,8 @@
 #define POC_LIMIT 32
 
 static int cshift(int a, int n) { return (int)(((int64_t)a + ((int64_t)1 << n) - 1) >> n); }
+// Where band g of groups starts when n rows (or strips) are cut into that many: band g is [part(g), part(g + 1)).
+static inline int part(int n, size_t g, int groups) { return (int)((int64_t)n * (int64_t)g / groups); }
 static int ilog(unsigned a) { int n = 0; while (a >>= 1) n++; return n; }
 
 typedef struct {
@@ -1346,7 +1348,7 @@ static int component_wavelet(Jpx *j, Component *tc, const Coding *co, int parall
         // (groups: enough of them to keep the workers busy, not so many that their buffers cost)
         int rowGroups = parallel && (size_t)w * h >= (32u << 10) ? imin(h, 64) : 1;
         nitro_body rows = ^(size_t g) {
-            int y0 = (int)((int64_t)h * g / rowGroups), y1 = (int)((int64_t)h * (g + 1) / rowGroups);
+            int y0 = part(h, g, rowGroups), y1 = part(h, g + 1, rowGroups);
             void *line = jalloc(j, (size_t)w * 4);
             if (!line) { __atomic_store_n(err, 1, __ATOMIC_RELAXED); return; }
             // (a row: its low half to the even places, its high half to the odd ones, then lifted)
@@ -1372,7 +1374,7 @@ static int component_wavelet(Jpx *j, Component *tc, const Coding *co, int parall
         if (error) break;
         int strips = cdiv(w, COLUMN_BATCH), colGroups = parallel && (size_t)w * h >= (32u << 10) ? imin(strips, 16) : 1;   // (each its column buffer: within the memory limit)
         nitro_body cols = ^(size_t g) {
-            int s0 = (int)((int64_t)strips * g / colGroups), s1 = (int)((int64_t)strips * (g + 1) / colGroups);
+            int s0 = part(strips, g, colGroups), s1 = part(strips, g + 1, colGroups);
             int x0 = s0 * COLUMN_BATCH, x1 = imin(w, s1 * COLUMN_BATCH);
             if (x1 <= x0) return;
             void *tmp = jalloc(j, (size_t)h * COLUMN_BATCH * 4);
@@ -1467,7 +1469,7 @@ static int tile_decode(Jpx *j, Tile *t) {
         float fb = (float)ib, fm = (float)im;
         int groups = parallel ? imin(rh, 64) : 1;
         nitro_body pass = ^(size_t g) {
-            for (int y = (int)((int64_t)rh * g / groups); y < (int)((int64_t)rh * (g + 1) / groups); y++) {
+            for (int y = part(rh, g, groups), y1 = part(rh, g + 1, groups); y < y1; y++) {
                 int oy = r0->y0 + y - j->oy0;
                 if (oy < 0 || oy >= oh) continue;
                 size_t row = (size_t)y * stride;   // (x - r0->x0 in it, x - j->ox0 on the output)
@@ -1510,7 +1512,7 @@ static int tile_decode(Jpx *j, Tile *t) {
         void *pa = t->comp[0].plane, *pb = t->comp[1].plane, *pc = t->comp[2].plane;
         int groups = parallel ? imin(rh, 64) : 1;
         nitro_body mct = ^(size_t g) {
-            for (int y = (int)((int64_t)rh * g / groups); y < (int)((int64_t)rh * (g + 1) / groups); y++) {
+            for (int y = part(rh, g, groups), y1 = part(rh, g + 1, groups); y < y1; y++) {
                 size_t o = (size_t)y * stride;
                 if (rev) {
                     int32_t *a = (int32_t *)pa + o, *b = (int32_t *)pb + o, *c = (int32_t *)pc + o;
@@ -1540,7 +1542,7 @@ static int tile_decode(Jpx *j, Tile *t) {
         int rev = t->coding[c].reversible;
         int groups = parallel ? imin(rh, 64) : 1;
         nitro_body out = ^(size_t g) {
-            for (int sy = rs->y0 + (int)((int64_t)rh * g / groups); sy < rs->y0 + (int)((int64_t)rh * (g + 1) / groups); sy++) {
+            for (int sy = rs->y0 + part(rh, g, groups), sy1 = rs->y0 + part(rh, g + 1, groups); sy < sy1; sy++) {
                 int y = sy * dy - j->oy0;
                 if (y < 0 || y >= oh) continue;
                 size_t row = (size_t)(sy - rs->y0) * stride;   // (sx - rs->x0 in it)
@@ -1924,7 +1926,7 @@ int njpx_bgra(const njpx_image *im, uint8_t *bgra, size_t pitch) {
     uint8_t **lp = lut; const int *pp = prec, *sp = src;
     int groups = h >= 64 ? imin(64, cdiv(h, 16)) : 1;
     nitro_body rows = ^(size_t g) {
-        for (int y = (int)((int64_t)h * (int64_t)g / groups), y1 = (int)((int64_t)h * (int64_t)(g + 1) / groups); y < y1; y++) {
+        for (int y = part(h, g, groups), y1 = part(h, g + 1, groups); y < y1; y++) {
             const uint16_t *s = samples + (size_t)y * w * n;
             uint8_t *o = bgra + (size_t)y * pitch;
             for (int x = 0; x < w; x++, s += n, o += 4) {
