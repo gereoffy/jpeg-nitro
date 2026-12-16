@@ -441,11 +441,19 @@ done:
     return rc;
 }
 
+// A region segment's information field (7.4.1, 17 bytes: its size, place and combination operator).
+typedef struct { uint32_t w, h, x, y; int op; } Region;
+static void region_info(const uint8_t *d, Region *r) {
+    r->w = be32(d), r->h = be32(d + 4), r->x = be32(d + 8), r->y = be32(d + 12), r->op = d[16] & 7;
+}
+static int region_size_ok(uint32_t w, uint32_t h) { return w && h && w <= 1u << 20 && h <= 1u << 20 && (uint64_t)w * h <= 1u << 28; }
+
 // A text region segment (7.4.3; arithmetic coded only): onto the page
 static int text_segment(Dec *dec, const uint8_t *d, size_t n, const uint32_t *refs, uint32_t nrefs) {
     if (n < 19) return -1;
-    uint32_t w = be32(d), h = be32(d + 4), x = be32(d + 8), y = be32(d + 12);
-    int op = d[16] & 7, fl = (int)be16(d + 17);
+    Region g;
+    region_info(d, &g);
+    int fl = (int)be16(d + 17);
     if (fl & 1) return -1;   // (Huffman coded)
     TextParams p;
     memset(&p, 0, sizeof p);
@@ -467,17 +475,17 @@ static int text_segment(Dec *dec, const uint8_t *d, size_t n, const uint32_t *re
     if (n < i + 4) return -1;
     p.ninst = be32(d + i);
     i += 4;
-    if (!w || !h || w > 1u << 20 || h > 1u << 20 || (uint64_t)w * h > 1u << 28) return -1;
+    if (!region_size_ok(g.w, g.h)) return -1;
     uint32_t nsyms;
     const Bm **syms = referred_symbols(dec, refs, nrefs, &nsyms);
     Ia *ia = syms ? ia_new((int)nsyms) : NULL;
     Bm r = {0};
     int rc = -1;
-    if (ia && !bm_new(&r, (int)w, (int)h)) {
+    if (ia && !bm_new(&r, (int)g.w, (int)g.h)) {
         Mq m;
         mq_init(&m, d + i, d + n);
         rc = text_region(&m, ia, &r, syms, nsyms, &p);
-        if (!rc) bm_compose(&dec->page, &r, (int)x, (int)y, op);
+        if (!rc) bm_compose(&dec->page, &r, (int)g.x, (int)g.y, g.op);
     }
     free(r.mem);
     ia_free(ia);
@@ -489,8 +497,9 @@ static int text_segment(Dec *dec, const uint8_t *d, size_t n, const uint32_t *re
 // is found (7.2.7) and *used tells the bytes it took.)
 static int generic_region(Dec *dec, const uint8_t *d, size_t n, size_t *used) {
     if (n < 18) return -1;
-    uint32_t w = be32(d), h = be32(d + 4), x = be32(d + 8), y = be32(d + 12);
-    int op = d[16] & 7, fl = d[17];
+    Region g;
+    region_info(d, &g);
+    int fl = d[17];
     int mmr = fl & 1, t = fl >> 1 & 3, tpgdon = fl >> 3 & 1;
     if (fl & 0x10) return -1;   // (EXTTEMPLATE: T.88 amendment 2)
     size_t i = 18;
@@ -508,14 +517,14 @@ static int generic_region(Dec *dec, const uint8_t *d, size_t n, size_t *used) {
         for (; j + 6 <= end; j++)
             if (mmr ? d[j] == 0 && d[j + 1] == 0 : d[j] == 0xff && d[j + 1] == 0xac) break;
         if (j + 6 > end) return -1;
-        h = be32(d + j + 2);
+        g.h = be32(d + j + 2);
         *used = j + 6;
         end = j + 2;
     } else
         *used = n;
-    if (!w || !h || w > 1u << 20 || h > 1u << 20 || (uint64_t)w * h > 1u << 28) return -1;
+    if (!region_size_ok(g.w, g.h)) return -1;
     Bm r;
-    if (bm_new(&r, (int)w, (int)h)) return -1;
+    if (bm_new(&r, (int)g.w, (int)g.h)) return -1;
     int rc = 0;
     if (mmr)
         rc = generic_mmr(d + i, end - i, &r);
@@ -527,7 +536,7 @@ static int generic_region(Dec *dec, const uint8_t *d, size_t n, size_t *used) {
         else rc = -1;
         free(cx);
     }
-    if (!rc) bm_compose(&dec->page, &r, (int)x, (int)y, op);
+    if (!rc) bm_compose(&dec->page, &r, (int)g.x, (int)g.y, g.op);
     free(r.mem);
     return rc;
 }
