@@ -14,7 +14,6 @@
 
 #include "nitro_os.h"   // parallel loop, clock, CPU count
 #include <pthread.h>
-#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stddef.h>
@@ -2031,7 +2030,7 @@ static int nj_decode_own(const uint8_t *data, size_t len, const Output *o, int n
                 int did = 0;
                 for (int k = 0; k < C; k++)
                     if (chunk_claim_idct(j, o, &ch[k], msz)) { __sync_fetch_and_add(pfinished, 1); did = 1; }
-                if (!did) sched_yield();
+                if (!did) nitro_yield();
             }
         });
         fail |= S.fail;

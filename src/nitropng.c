@@ -7,7 +7,6 @@
 #include "nitro_os.h"   // parallel loop, clock, CPU count
 #include <stdio.h>
 #include <pthread.h>
-#include <sched.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -644,7 +643,7 @@ static int unfilter_parallel(uint8_t *out, const np_info *fi, int nthreads) {
                     unsigned spins = 0;
                     while (__atomic_load_n(&progress[y - 1], __ATOMIC_ACQUIRE) < b) {
                         cpu_relax();
-                        if (++spins > 4096) { sched_yield(); spins = 0; }
+                        if (++spins > 4096) { nitro_yield(); spins = 0; }
                     }
                 }
                 unfilter_seg(row, prev, a, b, bpp, t);
@@ -1116,7 +1115,7 @@ static int inflate_unfilter_pipe(const uint8_t *z, size_t zlen, uint8_t *out, co
             int ready = (int)(avail / rs);
             if (ready <= y) {
                 cpu_relax();
-                if (++spins > 4096) { sched_yield(); spins = 0; }
+                if (++spins > 4096) { nitro_yield(); spins = 0; }
                 continue;
             }
             for (; y < ready; y++) {

@@ -5,7 +5,6 @@
 #include "nitro_os.h"   // parallel loop (a thread pool)
 
 #include <pthread.h>
-#include <sched.h>
 #include <stdatomic.h>
 #include <unistd.h>
 #include <stdlib.h>
@@ -1491,7 +1490,7 @@ typedef struct {
 static int wait_row(Rows *w, int row, int need) {   // until row has finished need CTBs
     while (atomic_load_explicit(&w->progress[row], memory_order_acquire) < need) {
         if (atomic_load(&w->failed)) return -1;
-        sched_yield();
+        nitro_yield();
     }
     return 0;
 }
