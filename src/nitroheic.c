@@ -20,7 +20,6 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 int nh_read_info(const uint8_t *d, size_t len, nh_info *info) {
     Heif *h = calloc(1, sizeof *h);   // (big: not on the stack)
@@ -236,8 +235,8 @@ static void vt_work(Run *r, int nthreads) {
     CFDictionaryRef spec = CFDictionaryCreate(NULL, sk, sv, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
 
     if (nthreads <= 0) {   // all CPUs, but at most max_workers: more decoders do not make it faster
-        long n = sysconf(_SC_NPROCESSORS_ONLN);
-        nthreads = n < 1 ? 1 : n > max_workers ? max_workers : (int)n;
+        int n = nitro_ncpu();
+        nthreads = n > max_workers ? max_workers : n;
     }
     if (nthreads > info->ntiles) nthreads = info->ntiles;
     dispatch_apply((size_t)nthreads, DISPATCH_APPLY_AUTO, ^(size_t w) {
