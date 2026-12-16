@@ -343,6 +343,14 @@ int ndcm_read_info(const uint8_t *d, size_t n, ndcm_info *in) {
 // ---------------------------------------------------------------------------
 // a frame's bytes
 
+// The length of f (l bytes) up to its end marker FF D9 (EOI / EOC), without the zeros after it (a fragment is padded
+// to an even length); 0: it does not end with one.
+static size_t eoi_end(const uint8_t *f, size_t l) {
+    size_t e = l;
+    while (e > 2 && !f[e - 1]) e--;
+    return e >= 2 && f[e - 2] == 0xFF && f[e - 1] == 0xD9 ? e : 0;
+}
+
 // The frame's compressed data: the fragments of the encapsulated pixel data (PS3.5 A.4) that hold
 // it, in *own (to free) when they are more than one.
 static int fragments(const uint8_t *d, size_t n, const ndcm_info *in, int frame, const uint8_t **fp, size_t *fl, uint8_t **own) {
@@ -400,11 +408,7 @@ static int fragments(const uint8_t *d, size_t n, const ndcm_info *in, int frame,
                 if (pass) memcpy(o + w, f, l), w += l;
                 else total += l, nf++, one = f;
             }
-            if (by_end) {   // FF D9 (EOI / EOC), maybe before padding zeros (as fragments() trims them)
-                size_t e = l;
-                while (e > 2 && !f[e - 1]) e--;
-                if (e >= 2 && f[e - 2] == 0xFF && f[e - 1] == 0xD9) at++;
-            }
+            if (by_end && eoi_end(f, l)) at++;
             p += 8 + (size_t)l;
         }
     }
@@ -534,11 +538,8 @@ static int frame_get(const uint8_t *d, size_t n, const ndcm_info *in, int frame,
     if (fragments(d, n, in, frame, &s, &sl, &f->own)) return -1;
     uint8_t *held = f->own;   // (the compressed data, when it was put together)
     f->own = NULL;
-    if (in->syntax != S_RLE) {   // a fragment is padded to an even length: zeros after the stream's end marker (FF D9) are not its
-        size_t e = sl;
-        while (e > 2 && !s[e - 1]) e--;
-        if (e >= 2 && s[e - 2] == 0xFF && s[e - 1] == 0xD9) sl = e;
-    }
+    size_t e = in->syntax != S_RLE ? eoi_end(s, sl) : 0;   // (the zeros after the stream's end marker are not its)
+    if (e) sl = e;
     int rc = -1;
     if (in->syntax == S_RLE) {
         rc = rle(s, sl, in, f);
