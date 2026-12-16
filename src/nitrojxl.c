@@ -3557,6 +3557,9 @@ static void lf_rect(const FrameHeader *h, int lfg, int *bx0, int *by0, int *bxs,
     *bxs = imin(h->gdim, h->bw - *bx0), *bys = imin(h->gdim, h->bh - *by0);
 }
 
+// The LF's dequantisation factor of channel c (X, Y, B).
+static float lf_factor(const Frame *f, int c) { return f->mlf[c] * 65536.0f / (float)f->global_scale / (float)f->quant_lf; }
+
 static int lf_group(Frame *f, int lfg, int *progress) {
     FrameHeader *h = &f->h;
     Br *br = sec_lfgroup(f, lfg);
@@ -3575,7 +3578,7 @@ static int lf_group(Frame *f, int lfg, int *progress) {
         if (!e && g.nchan != 3) e = ERR_INVALID;
         if (e) { modular_free(&g); return e; }
         float mul = 1.0f / (float)(1 << extra), dcf[3];
-        for (int c = 0; c < 3; c++) dcf[c] = f->mlf[c] * 65536.0f / (float)f->global_scale / (float)f->quant_lf * mul;
+        for (int c = 0; c < 3; c++) dcf[c] = lf_factor(f, c) * mul;
         float kx = f->base_x + f->xfac_lf / (float)f->color_factor, kb = f->base_b + f->bfac_lf / (float)f->color_factor;
         int is444 = !h->maxhs && !h->maxvs;
         for (int c = 0; c < 3; c++) {
@@ -3694,7 +3697,7 @@ static int smooth_lf(Frame *f) {
     if (w <= 2 || hh <= 2) return 0;
     const float w1 = 0.20345139757231578f, w2 = 0.0334829185968739f, w0 = 1.0f - 4.0f * (w1 + w2);
     float dcf[3];
-    for (int c = 0; c < 3; c++) dcf[c] = f->mlf[c] * 65536.0f / (float)f->global_scale / (float)f->quant_lf;
+    for (int c = 0; c < 3; c++) dcf[c] = lf_factor(f, c);
     float *out[3];
     for (int c = 0; c < 3; c++) {
         if (!(out[c] = xmalloc((size_t)w * hh, sizeof(float)))) { for (int k = 0; k < c; k++) free(out[k]); return ERR_NOMEM; }
