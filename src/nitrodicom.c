@@ -252,6 +252,13 @@ static int bare(const uint8_t *d, size_t n) {
 
 static int jpeg_frame(const uint8_t *s, size_t n, int *sof, int *prec);
 
+// The three colour tables are there, inside the file of n bytes.
+static int palette_ok(const ndcm_info *in, size_t n) {
+    for (int c = 0; c < 3; c++)
+        if (!in->palette[c].pos || in->palette[c].n < 1 || in->palette[c].len > n - in->palette[c].pos) return 0;
+    return 1;
+}
+
 int ndcm_read_info(const uint8_t *d, size_t n, ndcm_info *in) {
     memset(in, 0, sizeof *in);
     in->frames = 1;
@@ -327,13 +334,8 @@ int ndcm_read_info(const uint8_t *d, size_t n, ndcm_info *in) {
     else if (in->alloc == 1 && (in->spp != 1 || in->syntax > S_RLE)) in->error = "DICOM: unsupported one bit picture";
     else if (in->encapsulated != (in->syntax != S_RAW)) in->error = "DICOM: the pixel data does not match the transfer syntax";
     else if (in->photometric == P_YBR422 && in->syntax == S_RAW && in->alloc != 8) in->error = "DICOM: unsupported YBR_FULL_422";
-    else if (in->photometric == P_PALETTE) {
-        for (int c = 0; c < 3; c++)
-            if (!in->palette[c].pos || in->palette[c].n < 1 || in->palette[c].len > n - in->palette[c].pos)
-                in->error = "DICOM: unsupported palette (segmented, or none)";
-    }
-    for (int c = 0; c < 3; c++)   // (a supplemental palette that is not there: the picture is grey)
-        if (!in->palette[c].pos || in->palette[c].n < 1 || in->palette[c].len > n - in->palette[c].pos) in->supplemental = 0;
+    else if (in->photometric == P_PALETTE && !palette_ok(in, n)) in->error = "DICOM: unsupported palette (segmented, or none)";
+    if (!palette_ok(in, n)) in->supplemental = 0;   // (a supplemental palette that is not there: the picture is grey)
     if (in->spp != 1 || in->photometric > P_MONO2) in->supplemental = 0;
     return 0;
 }
