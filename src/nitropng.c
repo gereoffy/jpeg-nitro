@@ -1293,9 +1293,6 @@ int np_to_bgrx(const uint8_t *data, size_t len, const np_info *fi, const uint8_t
         for (int y = (int)b * band; y < H && y < (int)b * band + band; y++)
             row_bgrx(fi, raw + (size_t)y * rs + 1, P, key, K, bgrx + pitch * y);
     };
-    if (nthreads == 1)
-        for (size_t b = 0; b < nb; b++) body(b);
-    else
-        nitro_parallel(nb, body);
+    nitro_parallel_n(nb, nthreads, body);
     return 0;
 }

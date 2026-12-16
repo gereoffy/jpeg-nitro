@@ -320,10 +320,7 @@ int na_decode(const uint8_t *data, size_t len, const na_info *in, uint8_t *bgrx,
                 int y0 = (int)b * band, y1 = MIN(H, y0 + band);
                 if (convert(pp, ap, cp, cx, cy + y0, W, y1 - y0, bgrx + pitch * y0, pitch)) atomic_store(pfailed, 1);
             };
-            if (nthreads == 1)
-                for (size_t b = 0; b < nb; b++) body(b);
-            else
-                nitro_parallel(nb, body);
+            nitro_parallel_n(nb, nthreads, body);
         } else {
             failed = 1;
         }
@@ -353,9 +350,6 @@ int na_decode(const uint8_t *data, size_t len, const na_info *in, uint8_t *bgrx,
         dav1d_picture_unref(&p);
         if (ha) dav1d_picture_unref(&a);
     };
-    if (nthreads == 1)
-        for (size_t t = 0; t < (size_t)in->ntiles; t++) body(t);
-    else
-        nitro_parallel((size_t)in->ntiles, body);
+    nitro_parallel_n((size_t)in->ntiles, nthreads, body);
     return atomic_load(&failed) ? -1 : 0;
 }

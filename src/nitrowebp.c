@@ -1190,10 +1190,7 @@ int nw_decode_planes(const uint8_t *data, size_t len, const nw_info *info, uint8
                 if (!recon_some(pp) || atomic_load(&pp->done) == d) nitro_yield();
             }
         };
-        if (nthreads == 1)
-            for (size_t j = 0; j < 3; j++) job(j);
-        else
-            nitro_parallel(3, job);
+        nitro_parallel_n(3, nthreads, job);
         rc = 0;
     }
     free(r->top_y);
