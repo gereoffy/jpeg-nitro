@@ -1047,6 +1047,9 @@ static int ht_decode(const uint8_t *data, int lcup, int len2, int passes, int zb
                 t0 |= ((sp[2] & 0x30u) << 4) | ((sp[2] & 0xc0u) << 6);
                 uint32_t t1 = ((sp[0 + sstr] & 0x30u) >> 2) | (sp[0 + sstr] & 0xc0u);
                 t1 |= ((sp[2 + sstr] & 0x30u) << 6) | ((sp[2 + sstr] & 0xc0u) << 8);
+                // (a quad's second column past the width: never significant in a valid stream, and nothing is
+                // written there; damaged data could still mark it, and steps 3 / 4 would write past the row)
+                if (width - x < 4) t0 &= (1u << (width - x) * 4) - 1, t1 &= (1u << (width - x) * 4) - 1;
                 dp[0] = (uint16_t)(t0 | t1);
             }
             dp[0] = 0;
