@@ -31,7 +31,8 @@ typedef struct {
 int nw_read_info(const uint8_t *data, size_t len, nw_info *info);
 
 // Decodes into planar Y/Cb/Cr (limited range BT.601, as VP8 defines it). planes[c] must hold
-// plane_h[c] rows of pitch[c] bytes. Returns 0 on success.
+// plane_h[c] rows of pitch[c] bytes. data / len: the file nw_read_info read; the decoder reads the
+// frame info points to in it (vp8), not data itself. Returns 0 on success.
 int nw_decode_planes(const uint8_t *data, size_t len, const nw_info *info, uint8_t *const planes[3],
                      const size_t pitch[3], int nthreads);
 
