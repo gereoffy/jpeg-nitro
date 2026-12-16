@@ -229,6 +229,13 @@ static int parse_scaling_list(Bits *b, uint8_t s[4][6][65]) {
     return 0;
 }
 
+// A delta POC added to a set's list (s0 / s1, i entries so far): -1 when it already holds 16.
+static int rps_add(int *list, int *i, int d) {
+    if (*i >= 16) return -1;
+    list[(*i)++] = d;
+    return 0;
+}
+
 // 7.3.7 st_ref_pic_set(): parsed only to be skipped (I pictures do not use it), but a set
 // predicted from another one (inter_ref_pic_set_prediction_flag) needs that one's delta POCs:
 // they are kept (7.4.8), so the number of its entries is exact
@@ -258,35 +265,17 @@ static int parse_st_ref_pic_set(Bits *b, int idx, int num_sets, Rps *rps) {
         }
         int i = 0, d;
         for (int j = ref->npos - 1; j >= 0; j--)
-            if ((d = ref->s1[j] + delta_rps) < 0 && use[ref->nneg + j]) {
-                if (i >= 16) return -1;
-                r->s0[i++] = d;
-            }
-        if (delta_rps < 0 && use[nref]) {
-            if (i >= 16) return -1;
-            r->s0[i++] = delta_rps;
-        }
+            if ((d = ref->s1[j] + delta_rps) < 0 && use[ref->nneg + j] && rps_add(r->s0, &i, d)) return -1;
+        if (delta_rps < 0 && use[nref] && rps_add(r->s0, &i, delta_rps)) return -1;
         for (int j = 0; j < ref->nneg; j++)
-            if ((d = ref->s0[j] + delta_rps) < 0 && use[j]) {
-                if (i >= 16) return -1;
-                r->s0[i++] = d;
-            }
+            if ((d = ref->s0[j] + delta_rps) < 0 && use[j] && rps_add(r->s0, &i, d)) return -1;
         r->nneg = i;
         i = 0;
         for (int j = ref->nneg - 1; j >= 0; j--)
-            if ((d = ref->s0[j] + delta_rps) > 0 && use[j]) {
-                if (i >= 16) return -1;
-                r->s1[i++] = d;
-            }
-        if (delta_rps > 0 && use[nref]) {
-            if (i >= 16) return -1;
-            r->s1[i++] = delta_rps;
-        }
+            if ((d = ref->s0[j] + delta_rps) > 0 && use[j] && rps_add(r->s1, &i, d)) return -1;
+        if (delta_rps > 0 && use[nref] && rps_add(r->s1, &i, delta_rps)) return -1;
         for (int j = 0; j < ref->npos; j++)
-            if ((d = ref->s1[j] + delta_rps) > 0 && use[ref->nneg + j]) {
-                if (i >= 16) return -1;
-                r->s1[i++] = d;
-            }
+            if ((d = ref->s1[j] + delta_rps) > 0 && use[ref->nneg + j] && rps_add(r->s1, &i, d)) return -1;
         r->npos = i;
     } else {
         uint32_t neg = bits_ue(b), pos = bits_ue(b);
