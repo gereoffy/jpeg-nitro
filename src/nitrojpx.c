@@ -34,6 +34,7 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "nitrojpx.h"
 #include "nitro_bytes.h"   // be16, be32
+#include "nitro_pixel.h"   // nitro_mul255
 #include "nitro_os.h"
 #include <limits.h>
 #include <math.h>
@@ -1947,7 +1948,7 @@ int njpx_bgra(const njpx_image *im, uint8_t *bgra, size_t pitch) {
                     int r = Y + ((91881 * cr + 32768) >> 16), gg = Y - ((22554 * cb + 46802 * cr + 32768) >> 16), b = Y + ((116130 * cb + 32768) >> 16);
                     v[0] = r < 0 ? 0 : r > 255 ? 255 : r, v[1] = gg < 0 ? 0 : gg > 255 ? 255 : gg, v[2] = b < 0 ? 0 : b > 255 ? 255 : b;
                 }
-                if (v[3] < 255 && !premult) v[0] = (v[0] * v[3] + 127) / 255, v[1] = (v[1] * v[3] + 127) / 255, v[2] = (v[2] * v[3] + 127) / 255;
+                if (v[3] < 255 && !premult) v[0] = nitro_mul255(v[0], v[3]), v[1] = nitro_mul255(v[1], v[3]), v[2] = nitro_mul255(v[2], v[3]);
                 o[0] = (uint8_t)v[2], o[1] = (uint8_t)v[1], o[2] = (uint8_t)v[0], o[3] = (uint8_t)v[3];
             }
         }

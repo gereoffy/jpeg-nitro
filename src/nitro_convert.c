@@ -3,6 +3,7 @@
 // nitro_convert: decoded planes -> RGB, multi-threaded. See nitro_convert.h.
 #include "nitro_convert.h"
 #include "nitro_os.h"
+#include "nitro_pixel.h"   // nitro_mul255
 
 #include <stdlib.h>
 #include <string.h>
@@ -108,8 +109,6 @@ typedef struct {
     nc_cmyk_row cmyk;
 } Out;
 
-static inline uint8_t mul255(int a, int b) { return (uint8_t)((a * b + 127) / 255); }
-
 static void convert(const Comp *comps, int nc, int W, int H, Out out, uint8_t *dst, size_t stride) {
     // (a band of 4096 pixels at least; a picture under 128 x 128 on the calling thread: waking the pool's threads takes
     // longer than its rows, 40 microseconds against 10 for one of 64 x 64)
@@ -165,8 +164,8 @@ static void convert(const Comp *comps, int nc, int W, int H, Out out, uint8_t *d
                 }
                 if (nc == 4) {   // C M Y K -> R G B, the simple way
                     int k = kr[x];
-                    if (out.inverted) r = mul255(r, k), g = mul255(g, k), b = mul255(b, k);
-                    else r = mul255(255 - r, 255 - k), g = mul255(255 - g, 255 - k), b = mul255(255 - b, 255 - k);
+                    if (out.inverted) r = nitro_mul255(r, k), g = nitro_mul255(g, k), b = nitro_mul255(b, k);
+                    else r = nitro_mul255(255 - r, 255 - k), g = nitro_mul255(255 - g, 255 - k), b = nitro_mul255(255 - b, 255 - k);
                 }
                 o[px * x + ri] = (uint8_t)r;
                 o[px * x + 1] = (uint8_t)g;

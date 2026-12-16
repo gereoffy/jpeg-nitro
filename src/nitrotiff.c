@@ -2,6 +2,7 @@
 // Copyright (c) 2026 A'rpi - part of jpeg-nitro (https://github.com/gereoffy/jpeg-nitro)
 // nitrotiff: see nitrotiff.h
 #include "nitrotiff.h"
+#include "nitro_pixel.h"   // nitro_mul255
 #include "nitropng.h"   // np_zlib_decompress: Deflate
 #include "nitro_os.h"   // parallel loop (a thread pool)
 #include "tiff.h"       // the TIFF directory (shared with nitrodng, nitrojpeg ...)
@@ -559,7 +560,7 @@ static void convert_row(const nt_info *in, const uint8_t *const *src, int P, con
         int inv = in->photometric == 0 ? 255 : 0;
         for (int x = 0; x < w; x++, s += spp, o += 4) {
             int v = s[0] ^ inv;
-            if (in->alpha == 2) v = (v * s[a] + 127) / 255;
+            if (in->alpha == 2) v = nitro_mul255(v, s[a]);
             o[0] = o[1] = o[2] = (uint8_t)v;
             o[3] = 255;
         }
@@ -577,9 +578,9 @@ static void convert_row(const nt_info *in, const uint8_t *const *src, int P, con
         if (in->alpha == 2) {
             for (int x = 0; x < w; x++, s += spp, o += 4) {
                 int al = s[a];
-                o[0] = (uint8_t)((s[2] * al + 127) / 255);
-                o[1] = (uint8_t)((s[1] * al + 127) / 255);
-                o[2] = (uint8_t)((s[0] * al + 127) / 255);
+                o[0] = (uint8_t)nitro_mul255(s[2], al);
+                o[1] = (uint8_t)nitro_mul255(s[1], al);
+                o[2] = (uint8_t)nitro_mul255(s[0], al);
                 o[3] = 255;
             }
         } else {
@@ -594,10 +595,10 @@ static void convert_row(const nt_info *in, const uint8_t *const *src, int P, con
     case 5:   // CMYK: the naive conversion (no profile)
         for (int x = 0; x < w; x++, s += spp, o += 4) {
             int k = 255 - s[3], al = in->alpha == 2 ? s[a] : 255;
-            int r = ((255 - s[0]) * k + 127) / 255, g = ((255 - s[1]) * k + 127) / 255, b = ((255 - s[2]) * k + 127) / 255;
-            o[0] = (uint8_t)((b * al + 127) / 255);
-            o[1] = (uint8_t)((g * al + 127) / 255);
-            o[2] = (uint8_t)((r * al + 127) / 255);
+            int r = nitro_mul255(255 - s[0], k), g = nitro_mul255(255 - s[1], k), b = nitro_mul255(255 - s[2], k);
+            o[0] = (uint8_t)nitro_mul255(b, al);
+            o[1] = (uint8_t)nitro_mul255(g, al);
+            o[2] = (uint8_t)nitro_mul255(r, al);
             o[3] = 255;
         }
         break;
@@ -740,7 +741,7 @@ static void jpeg_alpha(const nt_info *in, uint8_t *dst, size_t pitch) {
         for (int x = 0; x < in->width; x++) {
             uint8_t *o = dst + pitch * (size_t)y + (size_t)x * 4;
             if (in->alpha == 2)
-                for (int k = 0; k < 3; k++) o[k] = (uint8_t)((o[k] * o[3] + 127) / 255);
+                for (int k = 0; k < 3; k++) o[k] = (uint8_t)nitro_mul255(o[k], o[3]);
             o[3] = 255;
         }
 }

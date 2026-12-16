@@ -3,6 +3,7 @@
 // nitropcx: see nitropcx.h
 #include "nitropcx.h"
 #include "nitro_bytes.h"   // le16
+#include "nitro_pixel.h"   // nitro_mul255
 #include "nitro_os.h"   // parallel loop (a thread pool)
 
 #include <stdlib.h>
@@ -176,9 +177,9 @@ static void convert_row(const npcx_info *in, const uint8_t *r, int wx, const uin
         for (; x < wx; x++, o += 4) {
             if (P == 4) {
                 int a = A[x];
-                o[0] = (uint8_t)((B[x] * a + 127) / 255);
-                o[1] = (uint8_t)((G[x] * a + 127) / 255);
-                o[2] = (uint8_t)((R[x] * a + 127) / 255);
+                o[0] = (uint8_t)nitro_mul255(B[x], a);
+                o[1] = (uint8_t)nitro_mul255(G[x], a);
+                o[2] = (uint8_t)nitro_mul255(R[x], a);
             } else {
                 o[0] = B[x];
                 o[1] = G[x];

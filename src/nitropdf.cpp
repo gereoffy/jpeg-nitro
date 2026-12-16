@@ -15,6 +15,7 @@
 #include "nitro_num.h"   // (nn_strtod: numbers read the same in every locale)
 #include "nitropdf_glyphs.h"
 #include "nitro_convert.h"   // (nc_jpeg_to_bgra)
+#include "nitro_pixel.h"   // (nitro_mul255)
 #include "nitro_cmyk.h"
 #include "nitrojpeg.h"
 #include "nitrojbig2.h"
@@ -3835,7 +3836,7 @@ void tint(plutovg_surface_t *s, uint32_t rgb) {
         uint32_t *row = (uint32_t *)(px + (size_t)y * stride);
         for (int x = 0; x < w; x++) {
             uint32_t a = row[x] >> 24;
-            row[x] = a << 24 | (r * a + 127) / 255 << 16 | (g * a + 127) / 255 << 8 | (b * a + 127) / 255;
+            row[x] = a << 24 | (uint32_t)nitro_mul255((int)r, (int)a) << 16 | (uint32_t)nitro_mul255((int)g, (int)a) << 8 | (uint32_t)nitro_mul255((int)b, (int)a);
         }
     }
 }

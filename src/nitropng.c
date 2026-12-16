@@ -3,6 +3,7 @@
 // nitropng: multi-threaded single-image PNG decoding. See nitropng.h.
 #include "nitropng.h"
 #include "nitro_bytes.h"   // be32
+#include "nitro_pixel.h"   // nitro_mul255
 #include "tiff.h"   // eXIf: the Orientation tag
 
 #include "nitro_os.h"   // parallel loop, clock, CPU count
@@ -1209,7 +1210,6 @@ done:
 // any decoded PNG -> 8-bit B G R X (palette, 1 / 2 / 4 / 16-bit, transparency over black)
 
 static inline int to8(int v16) { return (v16 * 255 + 32767) / 65535; }
-static inline int mul(int c, int a) { return (c * a + 127) / 255; }
 
 static void row_bgrx(const np_info *fi, const uint8_t *r, const uint8_t (*pal)[4], int key, const int *rgbkey, uint8_t *o) {
     int w = fi->width, bd = fi->bit_depth;
@@ -1222,9 +1222,9 @@ static void row_bgrx(const np_info *fi, const uint8_t *r, const uint8_t (*pal)[4
             else if (bd == 8) v = r[x];
             else v = r[x * bd >> 3] >> (8 - bd - (x * bd & 7)) & mask;
             if (fi->color_type == 3) {
-                o[0] = mul(pal[v][2], pal[v][3]);
-                o[1] = mul(pal[v][1], pal[v][3]);
-                o[2] = mul(pal[v][0], pal[v][3]);
+                o[0] = nitro_mul255(pal[v][2], pal[v][3]);
+                o[1] = nitro_mul255(pal[v][1], pal[v][3]);
+                o[2] = nitro_mul255(pal[v][0], pal[v][3]);
             } else {
                 int g = v == key ? 0 : bd == 16 ? to8(v) : v * scale;
                 o[0] = o[1] = o[2] = (uint8_t)g;
@@ -1237,7 +1237,7 @@ static void row_bgrx(const np_info *fi, const uint8_t *r, const uint8_t (*pal)[4
         for (int x = 0; x < w; x++, o += 4) {
             int g = bd == 16 ? to8(r[4 * x] << 8 | r[4 * x + 1]) : r[2 * x];
             int a = bd == 16 ? to8(r[4 * x + 2] << 8 | r[4 * x + 3]) : r[2 * x + 1];
-            o[0] = o[1] = o[2] = (uint8_t)mul(g, a);
+            o[0] = o[1] = o[2] = (uint8_t)nitro_mul255(g, a);
             o[3] = 255;
         }
         break;
@@ -1251,9 +1251,9 @@ static void row_bgrx(const np_info *fi, const uint8_t *r, const uint8_t (*pal)[4
                 for (int k = 0; k < n; k++) c[k] = r[n * x + k];
             int a = n == 4 ? (bd == 16 ? to8(c[3]) : c[3]) : (c[0] == rgbkey[0] && c[1] == rgbkey[1] && c[2] == rgbkey[2] ? 0 : 255);
             if (bd == 16) for (int k = 0; k < 3; k++) c[k] = to8(c[k]);
-            o[0] = (uint8_t)mul(c[2], a);
-            o[1] = (uint8_t)mul(c[1], a);
-            o[2] = (uint8_t)mul(c[0], a);
+            o[0] = (uint8_t)nitro_mul255(c[2], a);
+            o[1] = (uint8_t)nitro_mul255(c[1], a);
+            o[2] = (uint8_t)nitro_mul255(c[0], a);
             o[3] = 255;
         }
         break;
