@@ -15,6 +15,7 @@
 - `tiff.h`: reading TIFF directories, shared by nitrotiff, nitrodng, nitrojpeg (raw files, EXIF), nitropng and nitrowebp
 - `jpeg_markers.h`: walking a JPEG stream's marker segments (garbage and fill bytes skipped), shared by nitrojpeg, nitrodng (lossless JPEG), nitrodicom and the macOS viewer
 - `packbits.h`: PackBits run-length decoding (forgiving: a damaged run cut, the rest zero), shared by nitrotiff, nitropsd and nitrodicom
+- `nitro_bytes.h`: big- and little-endian integers read from bytes (`be16`, `le32` ...), for the decoders and the drawings' readers
 - `nitrosvg.cpp/.h`: SVG with lunasvg and plutovg; a sprite of symbols as a sheet of them
 - `nitrodxf.cpp/.h`: DXF, our own reader, drawn with plutovg
 - `nitrodwg.cpp/.h`: DWG (R13 – R2018, not R2007), our own reader, for nitrodxf

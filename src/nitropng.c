@@ -2,6 +2,7 @@
 // Copyright (c) 2026 A'rpi - part of jpeg-nitro (https://github.com/gereoffy/jpeg-nitro)
 // nitropng: multi-threaded single-image PNG decoding. See nitropng.h.
 #include "nitropng.h"
+#include "nitro_bytes.h"   // be32
 #include "tiff.h"   // eXIf: the Orientation tag
 
 #include "nitro_os.h"   // parallel loop, clock, CPU count
@@ -12,7 +13,6 @@
 #include <unistd.h>
 
 
-static inline uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 
 #define IN_PAD 64   // zero bytes after the compressed data (branch-free bit reader)
 #define OUT_PAD 64  // slack after output buffers (8-byte-at-a-time match copies)

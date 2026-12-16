@@ -2,6 +2,7 @@
 // Copyright (c) 2026 A'rpi - part of jpeg-nitro (https://github.com/gereoffy/jpeg-nitro)
 // nitrowebp: see nitrowebp.h
 #include "nitrowebp.h"
+#include "nitro_bytes.h"   // le32
 #include "tiff.h"   // EXIF: the Orientation tag
 #include "nitro_os.h"
 
@@ -482,7 +483,6 @@ static const uint8_t pcat6[12] = {254, 254, 243, 230, 196, 177, 153, 140, 133, 1
 // ---------------------------------------------------------------------------
 // WebP container
 
-static uint32_t le32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 
 int nw_read_info(const uint8_t *d, size_t len, nw_info *in) {
     memset(in, 0, sizeof *in);

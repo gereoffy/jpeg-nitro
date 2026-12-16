@@ -8,6 +8,7 @@
 // background's choice, at render time). The text of the page itself (title, labels) is set in a
 // system sans-serif (nitro_font); the samples and the cells in the font shown.
 #include "nitrotype.h"
+#include "nitro_bytes.h"   // be32, le32
 #include "nitro_draw.h"
 #include "nitro_font.h"
 #include "nitro_ft.h"
@@ -162,7 +163,6 @@ bool covers(const Face &face, const char *text, bool special) {
     return total > 0 && missing * 2 <= total;
 }
 
-inline uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 inline void put32(std::string &o, size_t at, uint32_t v) {
     o[at] = (char)(v >> 24), o[at + 1] = (char)(v >> 16), o[at + 2] = (char)(v >> 8), o[at + 3] = (char)v;
 }
@@ -208,7 +208,7 @@ bool unwoff(const uint8_t *d, size_t n, std::string &out) {
 // or its font is compressed (MicroType Express: not read).
 bool uneot(const uint8_t *d, size_t n, std::string &out) {
     if (n < 82 || d[34] != 0x4c || d[35] != 0x50) return false;
-    auto le32 = [&](size_t at) { return (uint32_t)d[at] | d[at + 1] << 8 | d[at + 2] << 16 | (uint32_t)d[at + 3] << 24; };
+    auto le32 = [&](size_t at) { return ::le32(d + at); };
     uint32_t size = le32(0), font = le32(4), flags = le32(12);
     if (size != n || font < 12 || font > n - 82 || (flags & 0x4)) return false;
     out.assign((const char *)d + (n - font), font);

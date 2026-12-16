@@ -5,6 +5,7 @@
 // text leaves something out (the two coding templates' figures, the relative locations' rules) the
 // code says so: those follow what the files themselves decode to. The pictures: nitroiw44.
 #include "nitrodjvu.h"
+#include "nitro_bytes.h"   // be32
 #include "nitro_bilevel.h"
 #include "nitro_zp.h"
 #include "nitroiw44.h"
@@ -22,7 +23,6 @@ typedef struct {
 } Stop;
 static int stopped(const Stop *s) { return s && s->cancelled && s->cancelled(s->ctx); }
 
-static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 
 // --- BZZ (appendix 4): the directory's names ------------------------------------------------------
 

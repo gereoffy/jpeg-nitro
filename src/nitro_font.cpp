@@ -5,6 +5,7 @@
 // The index reads the names and style tables from each font file. A face itself is loaded
 // with plutovg when first used, and kept.
 #include "nitro_font.h"
+#include "nitro_bytes.h"   // be16, be32
 
 #include <algorithm>
 #include <climits>
@@ -55,8 +56,6 @@ struct Index {
     std::unordered_map<std::string, std::vector<uint8_t>> fontData;   // shared by the faces of a collection
 };
 
-uint32_t u16(const uint8_t *p) { return (uint32_t)p[0] << 8 | p[1]; }
-uint32_t u32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 
 std::string lower(const char *s) {
     std::string o(s);
@@ -90,16 +89,16 @@ struct Table {
 bool tables(FILE *f, uint32_t fontOff, const char *const *tags, Table *out, int n) {
     std::vector<uint8_t> dir;
     if (!read_at(f, fontOff, 12, dir)) return false;
-    uint32_t tag = u32(dir.data());
+    uint32_t tag = be32(dir.data());
     if (tag != 0x00010000 && tag != 0x74727565 /* true */ && tag != 0x4f54544f /* OTTO */ && tag != 0x31000000 /* 1 */) return false;
-    uint32_t count = u16(dir.data() + 4);
+    uint32_t count = be16(dir.data() + 4);
     if (!count || count > 512 || !read_at(f, fontOff + 12, count * 16, dir)) return false;
     for (uint32_t i = 0; i < count; i++) {
         const uint8_t *r = dir.data() + i * 16;
         for (int k = 0; k < n; k++)
             if (!memcmp(r, tags[k], 4)) {
-                out[k].off = u32(r + 8);
-                out[k].len = u32(r + 12);
+                out[k].off = be32(r + 8);
+                out[k].len = be32(r + 12);
             }
     }
     return true;
@@ -156,14 +155,14 @@ void bind_name(Index &ix, uint32_t id, std::string value, int face, Face &font) 
 // the name table's names, each in bind_name
 void index_names(Index &ix, const std::vector<uint8_t> &name, int face, Face &font) {
     if (name.size() < 6) return;
-    uint32_t count = u16(name.data() + 2), strings = u16(name.data() + 4);
+    uint32_t count = be16(name.data() + 2), strings = be16(name.data() + 4);
     for (uint32_t i = 0; i < count; i++) {
         size_t loc = 6 + 12 * i;
         if (loc + 12 > name.size()) break;
         const uint8_t *r = name.data() + loc;
-        uint32_t id = u16(r + 6);
+        uint32_t id = be16(r + 6);
         if (id != 1 && id != 4 && id != 6 && id != 16) continue;
-        uint32_t platform = u16(r), encoding = u16(r + 2), len = u16(r + 8), off = u16(r + 10);
+        uint32_t platform = be16(r), encoding = be16(r + 2), len = be16(r + 8), off = be16(r + 10);
         if ((size_t)strings + off + len > name.size()) continue;
         const uint8_t *s = name.data() + strings + off;
         std::string value;
@@ -171,9 +170,9 @@ void index_names(Index &ix, const std::vector<uint8_t> &name, int face, Face &fo
             for (size_t k = 0; k < len; k++) nf_utf8_put(value, s[k] < 0x80 ? s[k] : MAC_ROMAN[s[k] - 0x80]);
         } else if (platform == 0 || (platform == 3 && (encoding == 1 || encoding == 10))) {
             for (size_t k = 0; k + 1 < len; k += 2) {
-                uint32_t c = u16(s + k);
+                uint32_t c = be16(s + k);
                 if (c >= 0xd800 && c < 0xdc00 && k + 3 < len) {
-                    uint32_t trail = u16(s + k + 2);
+                    uint32_t trail = be16(s + k + 2);
                     if (trail >= 0xdc00 && trail < 0xe000) {
                         c = ((c - 0xd800) << 10) + (trail - 0xdc00) + 0x10000;
                         k += 2;
@@ -206,11 +205,11 @@ void index_file(Index &ix, const std::string &path) {
     std::vector<uint8_t> head;
     std::vector<uint32_t> offsets;
     if (read_at(f, 0, 12, head)) {
-        if (u32(head.data()) == 0x74746366) {   // a collection (ttcf): its fonts
-            uint32_t n = std::min(u32(head.data() + 8), 64u);
+        if (be32(head.data()) == 0x74746366) {   // a collection (ttcf): its fonts
+            uint32_t n = std::min(be32(head.data() + 8), 64u);
             std::vector<uint8_t> offs;
             if (read_at(f, 12, n * 4, offs))
-                for (uint32_t i = 0; i < n; i++) offsets.push_back(u32(offs.data() + i * 4));
+                for (uint32_t i = 0; i < n; i++) offsets.push_back(be32(offs.data() + i * 4));
         } else
             offsets.push_back(0);
     }
@@ -225,12 +224,12 @@ void index_file(Index &ix, const std::string &path) {
         face.ttc = (int)i;
         bool bold = false;
         if (t[1].off && read_at(f, t[1].off, 46, hd)) {   // head: macStyle
-            uint32_t style = u16(hd.data() + 44);
+            uint32_t style = be16(hd.data() + 44);
             bold = style & 1;
             face.italic = style & 2;
         }
         if (t[2].off && read_at(f, t[2].off, 8, os2)) {   // OS/2: usWeightClass, usWidthClass
-            uint32_t weight = u16(os2.data() + 4), width = u16(os2.data() + 6);
+            uint32_t weight = be16(os2.data() + 4), width = be16(os2.data() + 6);
             face.weight = weight && weight <= 1000 ? (int)weight : bold ? 700 : 400;
             if (width >= 1 && width <= 9) face.width = (int)width;
         } else
@@ -601,9 +600,9 @@ void read_names(Index &ix, int k) {
     if (!file) return;
     std::vector<uint8_t> head, name;
     uint32_t off = 0;
-    if (read_at(file, 0, 12, head) && u32(head.data()) == 0x74746366) {   // (a collection: its face's offset)
+    if (read_at(file, 0, 12, head) && be32(head.data()) == 0x74746366) {   // (a collection: its face's offset)
         std::vector<uint8_t> o;
-        off = (uint32_t)f.ttc < std::min(u32(head.data() + 8), 64u) && read_at(file, 12 + 4 * (uint32_t)f.ttc, 4, o) ? u32(o.data()) : 0;
+        off = (uint32_t)f.ttc < std::min(be32(head.data() + 8), 64u) && read_at(file, 12 + 4 * (uint32_t)f.ttc, 4, o) ? be32(o.data()) : 0;
     }
     static const char *const tags[] = {"name"};
     Table t[1];

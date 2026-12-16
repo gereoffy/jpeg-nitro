@@ -7,13 +7,13 @@
 // (6.4, 7.4.3), the symbol dictionary (6.5, 7.4.2), the integer decoding (annex A) and the
 // arithmetic decoder (annex E: its table E.1 and flow charts).
 #include "nitrojbig2.h"
+#include "nitro_bytes.h"   // be32
 #include "nitro_bilevel.h"
 #include "nitrotiff.h"   // nt_ccitt: MMR is CCITT G4
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
-static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 
 // --- the MQ arithmetic decoder (annex E) ---------------------------------------------------------
 

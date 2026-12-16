@@ -9,6 +9,7 @@
 // points (y down); render() replays it with plutovg for any scale / offset, skipping
 // whatever lies outside the target.
 #include "nitrocdr.h"
+#include "nitro_bytes.h"   // be16, be32, le32
 #include "nitro_draw.h"
 #include "nitro_font.h"
 #include "nitro_num.h"   // (nn_strtod: numbers read the same in every locale)
@@ -142,7 +143,7 @@ static plutovg_surface_t *svgSurface(Image &img, float w, float h, int max) {
 // 54, before its masks: GDI takes the pixels from after them). NULL if not one nitrometa reads:
 // stb_image then.
 static plutovg_surface_t *bmpFile(const unsigned char *b, size_t n) {
-    auto u32 = [b](size_t o) { return (uint32_t)b[o] | (uint32_t)b[o + 1] << 8 | (uint32_t)b[o + 2] << 16 | (uint32_t)b[o + 3] << 24; };
+    auto u32 = [b](size_t o) { return le32(b + o); };
     if (n < 54 || b[0] != 'B' || b[1] != 'M') return nullptr;
     uint32_t off = u32(10), header = u32(14), bits = b[28] | b[29] << 8, compression = u32(30), colours = u32(46);
     if (header < 40 || header > 124) return nullptr;
@@ -155,8 +156,8 @@ static plutovg_surface_t *bmpFile(const unsigned char *b, size_t n) {
 // A grayscale Photoshop image (8 bits, its merged image raw or PackBits compressed; embedded in
 // CorelDRAW documents as OLE objects): stb_image reads RGB ones only, these were left out.
 plutovg_surface_t *psdGray(const unsigned char *b, size_t n) {
-    auto u16 = [b](size_t o) { return (uint32_t)(b[o] << 8 | b[o + 1]); };
-    auto u32 = [b](size_t o) { return (uint32_t)b[o] << 24 | (uint32_t)b[o + 1] << 16 | (uint32_t)b[o + 2] << 8 | b[o + 3]; };
+    auto u16 = [b](size_t o) { return be16(b + o); };
+    auto u32 = [b](size_t o) { return be32(b + o); };
     if (n < 26 || memcmp(b, "8BPS", 4) || u16(4) != 1 || u16(22) != 8 || u16(24) != 1) return nullptr;
     uint32_t channels = u16(12), h = u32(14), w = u32(18);
     if (!channels || !w || !h || w > 30000 || h > 30000) return nullptr;
@@ -231,7 +232,7 @@ std::shared_ptr<Image> olePicture(const unsigned char *b, size_t n, int depth) {
         out.assign(d, d + len);
         return true;
     };
-    auto u32 = [](const unsigned char *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; };
+    auto u32 = [](const unsigned char *p) { return le32(p); };
     std::vector<unsigned char> s;
     // [MS-OLEDS] 2.3.4: the clipboard format (0xffffffff, a standard one), the target device, aspect,
     // lindex, advf, reserved, width, height, the data's size, the data

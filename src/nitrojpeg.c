@@ -11,6 +11,7 @@
 #include "nitrojpeg.h"
 #include "tiff.h"   // the TIFF directory: camera raw files, EXIF (shared with nitrotiff, nitrodng ...)
 #include "jpeg_markers.h"   // the marker segments (shared with nitrodng, nitrodicom, the macOS viewer)
+#include "nitro_bytes.h"   // be16, be32 ...: integers from bytes
 
 #include "nitro_os.h"   // parallel loop, clock, CPU count
 #include <pthread.h>
@@ -44,7 +45,6 @@
 // utilities
 
 
-static inline unsigned be16(const uint8_t *p) { return (unsigned)p[0] << 8 | p[1]; }
 
 #ifdef NJ_REFERENCE
 // 64 bits of the stream starting at bit 'pos' (MSB first). The buffer must be

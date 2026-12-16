@@ -15,6 +15,7 @@
 // own at its end. What nitrodxf doesn't draw is left out; a damaged object is skipped, not the
 // drawing.
 #include "nitrodwg.h"
+#include "nitro_bytes.h"   // le32
 #include "nitro_font.h"   // (nf_utf8_put)
 
 #include <algorithm>
@@ -475,7 +476,7 @@ struct Dwg {
     // --- sections
 
     static uint32_t rl(const uint8_t *p, size_t n, size_t at) {
-        return at + 4 <= n ? (uint32_t)(p[at] | p[at + 1] << 8 | p[at + 2] << 16 | (uint32_t)p[at + 3] << 24) : 0;
+        return at + 4 <= n ? le32(p + at) : 0;
     }
     uint32_t rl(size_t at) const { return rl(d, len, at); }
     static uint64_t rll(const uint8_t *p, size_t n, size_t at) { return rl(p, n, at) | (uint64_t)rl(p, n, at + 4) << 32; }

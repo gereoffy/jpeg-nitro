@@ -2,18 +2,18 @@
 // Copyright (c) 2026 A'rpi - part of jpeg-nitro (https://github.com/gereoffy/jpeg-nitro)
 // nitropcx: see nitropcx.h
 #include "nitropcx.h"
+#include "nitro_bytes.h"   // le16
 #include "nitro_os.h"   // parallel loop (a thread pool)
 
 #include <stdlib.h>
 #include <string.h>
 
-static unsigned u16(const uint8_t *p) { return (unsigned)p[0] | (unsigned)p[1] << 8; }
 
 int npcx_read_info(const uint8_t *d, size_t len, npcx_info *in) {
     memset(in, 0, sizeof *in);
     if (len < 128 || d[0] != 0x0a || d[1] > 5 || d[2] > 1) return -1;   // (version 0 .. 5; encoding: none, RLE)
     int bits = d[3], planes = d[65];
-    unsigned x0 = u16(d + 4), y0 = u16(d + 6), x1 = u16(d + 8), y1 = u16(d + 10), bpl = u16(d + 66);
+    unsigned x0 = le16(d + 4), y0 = le16(d + 6), x1 = le16(d + 8), y1 = le16(d + 10), bpl = le16(d + 66);
     if (x1 < x0 || y1 < y0 || !bpl || planes < 1 || planes > 4) return -1;
     if (bits != 1 && bits != 2 && bits != 4 && bits != 8) return -1;
     if (bits == 8 ? planes == 2 : bits * planes > 8) return -1;   // (8 bits: palette / grey, RGB, RGBA)
@@ -24,7 +24,7 @@ int npcx_read_info(const uint8_t *d, size_t len, npcx_info *in) {
     in->bpl = (int)bpl;
     in->version = d[1];
     in->rle = d[2];
-    in->palinfo = (int)u16(d + 68);
+    in->palinfo = (int)le16(d + 68);
     return 0;
 }
 

@@ -4,6 +4,7 @@
 #include "nitropsd.h"
 #include "nitropng.h"   // np_zlib_decompress
 #include "packbits.h"   // PackBits rows (shared with nitrotiff, nitrodicom)
+#include "nitro_bytes.h"   // be16, be32 ...: integers from bytes
 
 #include "nitro_os.h"   // parallel loop, clock, CPU count
 #include <stdlib.h>
@@ -11,9 +12,6 @@
 #include <unistd.h>
 
 
-static inline uint32_t be16(const uint8_t *p) { return (uint32_t)p[0] << 8 | p[1]; }
-static inline uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
-static inline uint64_t be64(const uint8_t *p) { return (uint64_t)be32(p) << 32 | be32(p + 4); }
 
 int ps_read_info(const uint8_t *d, size_t len, ps_info *fi) {
     memset(fi, 0, sizeof *fi);

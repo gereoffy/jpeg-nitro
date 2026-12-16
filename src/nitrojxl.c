@@ -42,6 +42,7 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "nitrojxl.h"
+#include "nitro_bytes.h"   // be32
 #include "nitro_os.h"
 #include <limits.h>
 #include <math.h>
@@ -52,9 +53,6 @@
 #define BOX_LIMIT 1000000u
 #define TAG(a,b,c,d) ((uint32_t)(a) << 24 | (uint32_t)(b) << 16 | (uint32_t)(c) << 8 | (d))
 
-static uint32_t be32(const uint8_t *p) {
-    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
-}
 
 // ---------------------------------------------------------------------------
 // container (ISO/IEC 18181-2)

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 A'rpi - part of jpeg-nitro (https://github.com/gereoffy/jpeg-nitro)
 // nitrodng: see nitrodng.h
 #include "nitrodng.h"
+#include "nitro_bytes.h"   // be64, le64: the bit readers' refills
 #include "nitro_os.h"   // parallel loop (a thread pool)
 #include "tiff.h"       // the TIFF directory (shared with nitrotiff, nitrojpeg ...)
 #include "jpeg_markers.h"   // the marker segments (shared with nitrojpeg, nitrodicom ...)
@@ -503,21 +504,11 @@ static inline int huff_decode(BitIn *b, const Huff *h) {   // the difference of 
 // scan is cut into parts decoded at once from a guessed start; where the code boundaries of a part
 // meet the real ones of the part before it, the rest of it is right. (One Huffman table, no restarts.)
 
-static inline uint64_t load_be64(const uint8_t *p) {
-    uint64_t v;
-    memcpy(&v, p, 8);
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    return v;
-#else
-    return __builtin_bswap64(v);
-#endif
-}
-
 // The difference coded at bit *pos of u (ulen bytes without stuffing, then zeros: reads beyond give
 // zeros, as at the end of a scan). An invalid code skips one bit (only a wrong guess meets one).
 static inline int udiff(const uint8_t *u, size_t ulen, uint64_t *pos, const Huff *h) {
     size_t q = (size_t)(*pos >> 3);
-    uint64_t w = load_be64(u + (q < ulen ? q : ulen)) << (*pos & 7);   // (at least 57 bits)
+    uint64_t w = be64(u + (q < ulen ? q : ulen)) << (*pos & 7);   // (at least 57 bits)
     int32_t f = h->fast[w >> (64 - FAST_BITS)];
     if (f) {
         *pos += f & 255;
@@ -1224,15 +1215,6 @@ static int pana4_decode(const uint8_t *data, size_t len, const ndng_info *in, ui
     return len - in->raw_off < pana_rotated_end((end + 7) / 8);
 }
 
-static inline uint64_t pana_le64(const uint8_t *p) {
-    uint64_t v;
-    memcpy(&v, p, 8);
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    v = __builtin_bswap64(v);
-#endif
-    return v;
-}
-
 static inline unsigned pana_bits128(uint64_t lo, uint64_t hi, int at, int n) {   // bits at .. at + n - 1 of hi:lo
     uint64_t v = at >= 64 ? hi >> (at - 64) : at ? lo >> at | hi << (64 - at) : lo;
     return (unsigned)(v & ((1u << n) - 1));
@@ -1261,7 +1243,7 @@ static void pana_packet(const uint8_t *d, size_t n, int rotated, uint64_t p, uin
 }
 
 static void pana6_packet(const uint8_t *q, int bps, uint16_t *out) {
-    uint64_t lo = pana_le64(q), hi = pana_le64(q + 8);
+    uint64_t lo = le64(q), hi = le64(q + 8);
     int big = bps == 14, np = big ? 11 : 14, at = 128;
     unsigned zero = big ? 0x200 : 0x80, cmp = big ? 0x2000 : 0x800, top = big ? 0xffff : 0x3fff, mask = (1u << bps) - 1;
     unsigned first[2] = {0, 0}, last[2] = {0, 0}, mul = 0, base = 0;
@@ -1303,7 +1285,7 @@ static int pana_packets(const uint8_t *data, size_t len, const ndng_info *in, ui
                 if (fmt == 6) {
                     pana6_packet(q, bps, o);
                 } else {
-                    uint64_t lo = pana_le64(q), hi = pana_le64(q + 8);
+                    uint64_t lo = le64(q), hi = le64(q + 8);
                     for (int i = 0; i < np; i++) o[i] = (uint16_t)pana_bits128(lo, hi, i * bps, bps);
                 }
             }
@@ -1330,11 +1312,11 @@ typedef struct {
 static inline void pana8_refill(Pana8Bits *b) {   // to 56 .. 63 bits (zeros past the strip)
     uint64_t v = 0;
     if (b->at + 8 <= b->n) {
-        v = pana_le64(b->s + b->at);
+        v = le64(b->s + b->at);
     } else if (b->at < b->n) {
         uint8_t q[8] = {0};
         memcpy(q, b->s + b->at, b->n - b->at);
-        v = pana_le64(q);
+        v = le64(q);
     }
     b->acc |= __builtin_bitreverse64(v) >> b->left;
     b->at += (size_t)((63 - b->left) >> 3);   // the whole bytes that fit
@@ -1463,7 +1445,7 @@ static int pana_decode(const uint8_t *data, size_t len, const ndng_info *in, uin
 // smallest sample, their places (4 bits each), the other 14 as 7-bit steps above the smallest (scaled by 2, 4, 8
 // or 16 when the range needs it). An 11-bit sample doubled is the index of the tone curve, which gives the sample.
 static void sony_block(const uint8_t *s, const uint16_t *curve, uint16_t *out) {   // into out[0], out[2] .. out[30]
-    uint64_t lo = pana_le64(s), hi = pana_le64(s + 8);
+    uint64_t lo = le64(s), hi = le64(s + 8);
     int max = (int)(lo & 0x7ff), min = (int)(lo >> 11 & 0x7ff), imax = (int)(lo >> 22 & 15), imin = (int)(lo >> 26 & 15);
     int sh = 0;
     while (sh < 4 && 0x80 << sh <= max - min) sh++;

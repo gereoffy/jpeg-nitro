@@ -33,6 +33,7 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "nitrojpx.h"
+#include "nitro_bytes.h"   // be16, be32
 #include "nitro_os.h"
 #include <limits.h>
 #include <math.h>
@@ -47,8 +48,6 @@
 #define ITEM_LIMIT 1000000
 #define POC_LIMIT 32
 
-static unsigned be16(const uint8_t *p) { return (unsigned)p[0] << 8 | p[1]; }
-static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 static int imin(int a, int b) { return a < b ? a : b; }
 static int imax(int a, int b) { return a > b ? a : b; }
 static int cdiv(int a, int b) { return (int)(((int64_t)a + b - 1) / b); }

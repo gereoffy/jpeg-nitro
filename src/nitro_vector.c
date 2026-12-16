@@ -3,6 +3,7 @@
 //
 // nitro_vector: the vector drawings for the four viewers (see nitro_vector.h)
 #include "nitro_vector.h"
+#include "nitro_bytes.h"   // le16, be16
 #include "nitro_load.h"   // nv_has_ext, NV_MODE_*
 #include "nitro_os.h"     // nitro_parallel, nitro_ncpu
 #ifdef NV_VECTOR
@@ -177,11 +178,10 @@ static int osm_gzip(const char *name, const uint8_t *p, size_t len) {
 static int osm_pbf(const uint8_t *p, size_t len) {
     return len >= 15 && !p[0] && !p[1] && p[4] == 0x0a && p[5] == 9 && !memcmp(p + 6, "OSMHeader", 9);
 }
-static unsigned u16le(const uint8_t *p) { return p[0] | p[1] << 8; }
 static int metafile(const uint8_t *p, size_t len) {   // EMF: its header record; WMF: the placeable or the plain header
     if (len >= 44 && !memcmp(p, "\1\0\0\0", 4) && !memcmp(p + 40, " EMF", 4)) return 1;
     if (len >= 22 && !memcmp(p, "\xd7\xcd\xc6\x9a", 4)) return 1;
-    return len >= 18 && (u16le(p) == 1 || u16le(p) == 2) && u16le(p + 2) == 9 && (u16le(p + 4) == 0x100 || u16le(p + 4) == 0x300);
+    return len >= 18 && (le16(p) == 1 || le16(p) == 2) && le16(p + 2) == 9 && (le16(p + 4) == 0x100 || le16(p + 4) == 0x300);
 }
 static int corel(const uint8_t *p, size_t len) {   // RIFF CDR / CMX; CorelDRAW X4+: a ZIP
     if (len >= 12 && !memcmp(p, "RIFF", 4)) {
@@ -197,7 +197,6 @@ static int visio(const uint8_t *p, size_t len, size_t head) {   // VSD: an OLE f
     if (len >= 4 && !memcmp(p, "PK\3\4", 4)) return has(p, len, "visio/");
     return has(p, head, "<VisioDocument");
 }
-static unsigned u16be(const uint8_t *p) { return p[0] << 8 | p[1]; }
 // A gzip file's content (SVGZ, EMZ, WMZ: an SVG, an EMF or a WMF as Office and Inkscape pack them), from
 // malloc; NULL: not gzip, damaged, or more than 256 MB.
 static uint8_t *gunzip(const uint8_t *p, size_t len, size_t *out_len) {
@@ -237,9 +236,9 @@ static uint8_t *gunzip(const uint8_t *p, size_t len, size_t *out_len) {
 static int font_file(const uint8_t *p, size_t len) {
     if (len < 12) return 0;
     if (!memcmp(p, "\0\1\0\0", 4) || !memcmp(p, "OTTO", 4) || !memcmp(p, "true", 4) || !memcmp(p, "typ1", 4)) {
-        unsigned tables = u16be(p + 4), pow2 = 1;
+        unsigned tables = be16(p + 4), pow2 = 1;
         while (pow2 * 2 <= tables) pow2 *= 2;
-        return tables > 0 && tables <= 512 && u16be(p + 6) == pow2 * 16;
+        return tables > 0 && tables <= 512 && be16(p + 6) == pow2 * 16;
     }
     if (!memcmp(p, "ttcf", 4)) return !memcmp(p + 4, "\0\1\0\0", 4) || !memcmp(p + 4, "\0\2\0\0", 4);
     if (!memcmp(p, "wOFF", 4) || !memcmp(p, "wOF2", 4)) return 1;
