@@ -347,10 +347,10 @@ static uint8_t *yuv_buffer(const NvDecoder *dec, NvImage *img, int n, const int 
     return b;
 }
 
-// a buffer for a BGRA image of w x h (img describes it)
-static uint8_t *bgra_buffer(const NvDecoder *dec, NvImage *img, int w, int h, size_t *cap) {
+// a buffer for a BGRA image of w x h (img describes it), with extra bytes after the pixels
+static uint8_t *bgra_buffer(const NvDecoder *dec, NvImage *img, int w, int h, size_t extra, size_t *cap) {
     size_t pitch = align_up((size_t)w * 4, dec->align);
-    uint8_t *buf = dec->get(pitch * (size_t)h, cap, dec->ctx);
+    uint8_t *buf = dec->get(pitch * (size_t)h + extra, cap, dec->ctx);
     if (!buf) return NULL;
     img->kind = NV_BGRA;
     img->width = w;
@@ -389,7 +389,7 @@ int nv_decode(uint8_t *data, size_t *len, int raw_orientation, int raw_read, con
     if (!raw_read && develop_raw(NULL, data, n, &di)) {
         if ((di.width > mt || di.height > mt) && di.width / 2 <= mt && di.height / 2 <= mt) ndng_half(&di);   // (an S1R's 187 MP)
         if (di.width <= mt && di.height <= mt) {
-            b = bgra_buffer(dec, img, di.width, di.height, cap);
+            b = bgra_buffer(dec, img, di.width, di.height, 0, cap);
             img->ev3 = dec->dng_ev3;
             di.ev = img->ev3 / 3.0f;
             int bands = 1;
@@ -444,7 +444,7 @@ int nv_decode(uint8_t *data, size_t *len, int raw_orientation, int raw_read, con
             img->orientation = pi.orientation;
             size_t rcap = 0;
             uint8_t *raw = dec->get(pi.raw_size, &rcap, dec->ctx);
-            b = raw ? bgra_buffer(dec, img, pi.width, pi.height, cap) : NULL;
+            b = raw ? bgra_buffer(dec, img, pi.width, pi.height, 0, cap) : NULL;
             np_stats ps;
             if (b && !np_decode(data, n, &pi, raw, dec->threads, &ps) &&
                 !np_to_bgrx(data, n, &pi, raw, b, img->pitch[0], dec->threads)) {
@@ -556,7 +556,7 @@ int nv_decode(uint8_t *data, size_t *len, int raw_orientation, int raw_read, con
         } else if (ai.width > mt || ai.height > mt) {
             img->error = "Unsupported AVIF (too large)";
         } else {
-            b = bgra_buffer(dec, img, ai.width, ai.height, cap);
+            b = bgra_buffer(dec, img, ai.width, ai.height, 0, cap);
             if (b && !na_decode(data, n, &ai, b, img->pitch[0], dec->threads)) {
                 img->orientation = ai.orientation;
                 img->icc = ai.icc;
@@ -605,7 +605,7 @@ int nv_decode(uint8_t *data, size_t *len, int raw_orientation, int raw_read, con
         } else if (ti.width > mt || ti.height > mt) {
             img->error = "Unsupported TIFF (too large)";
         } else {
-            b = bgra_buffer(dec, img, ti.width, ti.height, cap);
+            b = bgra_buffer(dec, img, ti.width, ti.height, 0, cap);
             if (b && !nt_decode(data, n, &ti, b, img->pitch[0], dec->threads)) {
                 img->orientation = ti.orientation;
                 img->icc = ti.photometric == 2 ? ti.icc : NULL;   // (scanners: Adobe RGB ...)
@@ -632,7 +632,7 @@ int nv_decode(uint8_t *data, size_t *len, int raw_orientation, int raw_read, con
                 if (ji.width > mt || ji.height > mt) {
                     img->error = "Unsupported JPEG 2000 (too large)";
                 } else {
-                    b = bgra_buffer(dec, img, ji.width, ji.height, cap);
+                    b = bgra_buffer(dec, img, ji.width, ji.height, 0, cap);
                     if (b && !njpx_bgra(&ji, b, img->pitch[0])) {
                         img->orientation = 1;
                         img->icc = ji.ncomp - (ji.alpha >= 0) == 3 ? ji.icc : NULL;
@@ -657,17 +657,11 @@ int nv_decode(uint8_t *data, size_t *len, int raw_orientation, int raw_read, con
         } else if (xi.width > mt || xi.height > mt) {
             img->error = "Unsupported JPEG XL (too large)";
         } else {
-            size_t pitch = align_up((size_t)xi.width * 4, dec->align);
-            b = dec->get(pitch * (size_t)xi.height + xi.icc_len, cap, dec->ctx);
+            b = bgra_buffer(dec, img, xi.width, xi.height, xi.icc_len, cap);   // (the profile goes after the pixels)
             njxl_info di;
-            if (b && !njxl_decode(data, n, dec->threads == 1 ? NJXL_SINGLE_THREAD : 0, NJXL_BGRA8, b, pitch, &di)) {
+            if (b && !njxl_decode(data, n, dec->threads == 1 ? NJXL_SINGLE_THREAD : 0, NJXL_BGRA8, b, img->pitch[0], &di)) {
                 img->damaged = di.damaged;
                 njxl_info_free(&di);
-                img->kind = NV_BGRA;
-                img->width = xi.width; img->height = xi.height;
-                img->pitch[0] = pitch;
-                img->size = pitch * (size_t)xi.height;
-                img->bands = 1;
                 img->orientation = xi.orientation;
                 if (xi.icc) {
                     memcpy(b + img->size, xi.icc, xi.icc_len);
@@ -688,7 +682,7 @@ int nv_decode(uint8_t *data, size_t *len, int raw_orientation, int raw_read, con
         if (pcx.width > mt || pcx.height > mt) {
             img->error = "Unsupported PCX (too large)";
         } else {
-            b = bgra_buffer(dec, img, pcx.width, pcx.height, cap);
+            b = bgra_buffer(dec, img, pcx.width, pcx.height, 0, cap);
             int bands = 1;
             int r = b ? npcx_decode(data, n, &pcx, b, img->pitch[0], dec->threads, &bands) : -1;
             if (r >= 0) {
@@ -709,7 +703,7 @@ int nv_decode(uint8_t *data, size_t *len, int raw_orientation, int raw_read, con
             } else if (ci.width > mt || ci.height > mt) {
                 img->error = "Unsupported DICOM (too large)";
             } else {
-                b = bgra_buffer(dec, img, ci.width, ci.height, cap);
+                b = bgra_buffer(dec, img, ci.width, ci.height, 0, cap);
                 img->ev3 = dec->dng_ev3;
                 ci.ev = img->ev3 / 3.0f;
                 img->frames = ci.frames > 1 ? ci.frames : 0;
