@@ -2,7 +2,7 @@
 // Copyright (c) 2026 A'rpi - part of jpeg-nitro (https://github.com/gereoffy/jpeg-nitro)
 // nitrotiff: see nitrotiff.h
 #include "nitrotiff.h"
-#include "nitro_pixel.h"   // nitro_mul255, nitro_bits_at
+#include "nitro_pixel.h"   // nitro_mul255, nitro_to8, nitro_bits_at
 #include "nitropng.h"   // np_zlib_decompress: Deflate
 #include "nitro_os.h"   // parallel loop (a thread pool)
 #include "tiff.h"       // the TIFF directory (shared with nitrodng, nitrojpeg ...)
@@ -251,7 +251,6 @@ static int lzw(const uint8_t *s, size_t sl, uint8_t *d, size_t dl) {
 
 typedef struct { int16_t run; uint8_t len; } Code;
 static Code g_white[1 << 13], g_black[1 << 13];   // the next 13 bits -> run length, code length
-static uint8_t g_lut16[65536];                    // 16-bit sample -> 8 bits, rounded
 static uint8_t g_rev[256];                        // bit order reversed (FillOrder 2)
 
 static const char *const white_codes[] = {   // run lengths 0..63, then 64..1728 in steps of 64
@@ -306,7 +305,6 @@ static void init_tables(void) {
         add_code(g_white, ext_codes[i], 1792 + 64 * i);
         add_code(g_black, ext_codes[i], 1792 + 64 * i);
     }
-    for (int v = 0; v < 65536; v++) g_lut16[v] = (uint8_t)(((uint32_t)v * 255 + 32767) / 65535);
     for (int v = 0; v < 256; v++) {
         int r = 0;
         for (int b = 0; b < 8; b++) r |= (v >> b & 1) << (7 - b);
@@ -542,9 +540,9 @@ static void convert_row(const nt_info *in, const uint8_t *const *src, int P, con
         } else if (bps == 16) {
             size_t step = P == 1 ? 1 : (size_t)spp, at = (size_t)p;
             if (in->le)
-                for (size_t i = 0; i < n; i++, at += step) s8[at] = g_lut16[r[2 * i] | r[2 * i + 1] << 8];
+                for (size_t i = 0; i < n; i++, at += step) s8[at] = (uint8_t)nitro_to8(r[2 * i] | r[2 * i + 1] << 8);
             else
-                for (size_t i = 0; i < n; i++, at += step) s8[at] = g_lut16[r[2 * i] << 8 | r[2 * i + 1]];
+                for (size_t i = 0; i < n; i++, at += step) s8[at] = (uint8_t)nitro_to8(r[2 * i] << 8 | r[2 * i + 1]);
         } else {   // 1 / 2 / 4 bits, one sample per pixel
             int mask = (1 << bps) - 1, scale = in->photometric == 3 ? 1 : 255 / mask;
             for (int x = 0; x < w; x++) s8[x] = (uint8_t)(nitro_bits_at(r, (size_t)x, bps) * scale);
@@ -777,7 +775,7 @@ int nt_decode(const uint8_t *data, size_t len, const nt_info *in, uint8_t *bgrx,
         for (int c = 0; c < 3; c++)
             for (int i = 0; i < n; i++) {
                 uint32_t v = t16(&t, in->cmap_pos + 2 * (size_t)(c * n + i));
-                cmap[i][c] = eight ? (uint8_t)v : g_lut16[v];
+                cmap[i][c] = (uint8_t)(eight ? v : nitro_to8(v));
             }
     }
     const uint8_t **rows = malloc((size_t)h * P * sizeof *rows);   // row y of plane p: rows[p * h + y]
