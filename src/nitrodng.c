@@ -161,8 +161,7 @@ static int rw2_info(const uint8_t *data, size_t len, ndng_info *in) {
     for (int c = 0; c < 3; c++) in->neutral[c] = wb[0] && wb[1] && wb[2] ? (float)wb[1] / (float)wb[c] : 1;
     memcpy(in->cam_xyz, g_pana_xyz, sizeof in->cam_xyz);
     in->exposure = g_pana_exposure;
-    int o = V(0x112);
-    in->orientation = o >= 1 && o <= 8 ? o : 1;
+    in->orientation = tiff_orient(V(0x112));
     in->kind = NDNG_RW2;
     #undef V
     return 0;
@@ -266,8 +265,7 @@ static int arw_info(Tiff t, uint32_t ifd0, ndng_info *in) {
     for (int c = 0; c < 3; c++) in->neutral[c] = gain[0] > 0 && gain[1] > 0 && gain[2] > 0 ? (float)gain[1] / (float)gain[c] : 1;
     memcpy(in->cam_xyz, g_sony_xyz, sizeof in->cam_xyz);
     in->exposure = g_sony_exposure;
-    int o = ival(&t, tag(&t, ifd0, 0x112), 0);
-    in->orientation = o >= 1 && o <= 8 ? o : 1;
+    in->orientation = tiff_orient(ival(&t, tag(&t, ifd0, 0x112), 0));
     in->kind = NDNG_ARW;
     return 0;
 }
@@ -372,8 +370,7 @@ int ndng_read_info(const uint8_t *data, size_t len, ndng_info *info) {
     if (!cm.found || cm.count != 9) return -1;
     for (int i = 0; i < 9; i++) info->cam_xyz[i] = (float)tiff_val(&t, cm, (uint32_t)i);
     info->exposure = (float)tiff_val(&t, tag(&t, ifd0, 0xC62A), 0);
-    int o = ival(&t, tag(&t, ifd0, 0x112), 0);
-    info->orientation = o >= 1 && o <= 8 ? o : 1;
+    info->orientation = tiff_orient(ival(&t, tag(&t, ifd0, 0x112), 0));
     return 0;
 }
 

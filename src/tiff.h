@@ -125,6 +125,9 @@ static inline uint32_t tiff_next_ifd(const Tiff *t, uint32_t ifd) {
     return tiff_ifd_ok(ifd) ? t32(t, ifd + 2 + 12 * (size_t)t16(t, ifd)) : 0;
 }
 
+// An Orientation tag's value (EXIF 1..8): 1 for anything else.
+static inline int tiff_orient(int64_t o) { return o >= 1 && o <= 8 ? (int)o : 1; }
+
 // The Orientation tag (0x112) of an Exif block (a TIFF structure, with or without the "Exif\0\0"
 // header of a JPEG's APP1 segment / a WebP's EXIF chunk): 1..8, 1 if none.
 static inline int tiff_orientation(const uint8_t *p, size_t n) {
@@ -135,6 +138,5 @@ static inline int tiff_orientation(const uint8_t *p, size_t n) {
     Tiff t;
     uint32_t ifd0;
     if (tiff_open(p, n, &t, &ifd0)) return 1;
-    uint32_t o = tiff_get(&t, ifd0, 0x112, 1);
-    return o >= 1 && o <= 8 ? (int)o : 1;
+    return tiff_orient(tiff_get(&t, ifd0, 0x112, 1));
 }

@@ -472,12 +472,12 @@ int nj_find_embedded(const uint8_t *data, size_t len, size_t *offset, size_t *si
         // Panasonic RW2 (nitrodng develops raw formats 4 - 8, this is for the others): the camera's
         // JPEG (1920 pixels wide) is IFD0's tag 0x2E
         Tiff t = {data, len, 1};
-        uint32_t ifd0 = t32(&t, 4), orient = tiff_get(&t, ifd0, 0x112, 0);
+        uint32_t ifd0 = t32(&t, 4);
         Entry e = tag(&t, ifd0, 0x2E);   // (it may lie beyond a header)
         if (e.type != 7 || e.count < 4 || (e.pos < len - 2 && !(data[e.pos] == 0xFF && data[e.pos + 1] == 0xD8))) return -1;
         *offset = e.pos;
         *size = e.count;
-        *orientation = orient >= 1 && orient <= 8 ? (int)orient : 1;
+        *orientation = tiff_orient(tiff_get(&t, ifd0, 0x112, 1));
         return 0;
     }
     Tiff t;
@@ -504,10 +504,9 @@ int nj_find_embedded(const uint8_t *data, size_t len, size_t *offset, size_t *si
     }
     // (it is sRGB even when a Canon is set to Adobe RGB: compared with the raw data, the
     // previews of such files look like those of sRGB ones only when shown as sRGB)
-    uint32_t orient = tiff_get(&t, ifd0, 0x112, 0);
     *offset = off;
     *size = cnt;
-    *orientation = orient >= 1 && orient <= 8 ? (int)orient : 1;
+    *orientation = tiff_orient(tiff_get(&t, ifd0, 0x112, 1));
     return 0;
 }
 

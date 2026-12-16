@@ -48,8 +48,7 @@ int nt_read_info(const uint8_t *data, size_t len, nt_info *in, int page) {
     in->width = w;
     in->height = h;
     in->le = t.le;
-    uint32_t o = tiff_get(&t, ifd, 274, 1);
-    in->orientation = o >= 1 && o <= 8 ? (int)o : 1;
+    in->orientation = tiff_orient(tiff_get(&t, ifd, 274, 1));
     Entry icc = tag(&t, ifd, 34675);
     if (icc.found && (icc.type == 7 || icc.type == 1) && icc.count >= 128) {
         in->icc = data + icc.pos;
@@ -161,8 +160,7 @@ int nt_read_info(const uint8_t *data, size_t len, nt_info *in, int page) {
 int nt_dir_size(const uint8_t *dir, size_t n, int le, int *width, int *height, int *orientation) {
     Tiff t = {dir, n, le};   // (the directory itself: at 0)
     int w = (int)tiff_first(&t, tiff_dir_entry(&t, 0, 256), 0), h = (int)tiff_first(&t, tiff_dir_entry(&t, 0, 257), 0);
-    uint32_t v = tiff_first(&t, tiff_dir_entry(&t, 0, 274), 1);
-    int o = v >= 1 && v <= 8 ? (int)v : 1;
+    int o = tiff_orient(tiff_first(&t, tiff_dir_entry(&t, 0, 274), 1));
     if (w <= 0 || h <= 0) return -1;
     *width = w;
     *height = h;
