@@ -2,7 +2,7 @@
 // Copyright (c) 2026 A'rpi - part of jpeg-nitro (https://github.com/gereoffy/jpeg-nitro)
 // nitrodicom: see nitrodicom.h
 #include "nitrodicom.h"
-#include "nitro_convert.h"   // nc_jpeg_to_bgra
+#include "nitro_convert.h"   // nc_jpeg_to_bgra, nc_ycc_row_bgrx
 #include "jpeg_markers.h"   // the marker segments (shared with nitrojpeg, nitrodng ...)
 #include "packbits.h"       // PackBits (shared with nitrotiff, nitropsd)
 #include "nitro_num.h"       // nn_strtod: decimal strings read the same in every locale
@@ -737,12 +737,6 @@ static inline uint8_t shade(const Shade *s, int64_t v) {
     return clamp8(y * s->gain);   // (the exposure correction: before the cut to black .. white)
 }
 
-static void ycc_rgb(uint32_t y, uint32_t cb, uint32_t cr, uint8_t *bgr) {
-    double Y = y, B = (double)cb - 128, R = (double)cr - 128;
-    bgr[0] = clamp8(Y + 1.772 * B);
-    bgr[1] = clamp8(Y - 0.344136 * B - 0.714136 * R);
-    bgr[2] = clamp8(Y + 1.402 * R);
-}
 
 // Does the file's window show anything of the frame? Not when every sample (of rows all over it, the padding
 // left out) lies above the window: the picture would be all white. There are files whose window was written
@@ -908,10 +902,12 @@ static int show(const uint8_t *d, const ndcm_info *in, const Frame *f, uint8_t *
                 for (int x = 0; x < w; x++) {
                     uint32_t a = (row[3 * x] >> f->shift & mask) >> rgb_shift, b = (row[3 * x + 1] >> f->shift & mask) >> rgb_shift,
                              c = (row[3 * x + 2] >> f->shift & mask) >> rgb_shift;
-                    if (f->ycc) ycc_rgb(a, b, c, o + 4 * x);
+                    if (f->ycc) o[4 * x] = (uint8_t)a, o[4 * x + 1] = (uint8_t)b, o[4 * x + 2] = (uint8_t)c;   // (Y Cb Cr: converted below)
                     else o[4 * x] = (uint8_t)c, o[4 * x + 1] = (uint8_t)b, o[4 * x + 2] = (uint8_t)a;
-                    o[4 * x] = pg[o[4 * x]], o[4 * x + 1] = pg[o[4 * x + 1]], o[4 * x + 2] = pg[o[4 * x + 2]], o[4 * x + 3] = 255;
                 }
+                if (f->ycc) nc_ycc_row_bgrx(o, (size_t)w);
+                for (int x = 0; x < w; x++)
+                    o[4 * x] = pg[o[4 * x]], o[4 * x + 1] = pg[o[4 * x + 1]], o[4 * x + 2] = pg[o[4 * x + 2]], o[4 * x + 3] = 255;
             }
         }
         free(row);

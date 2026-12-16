@@ -188,6 +188,21 @@ void nc_yuv_to_rgb(const NvImage *img, const uint8_t *buf, uint8_t *dst, size_t 
     convert(comps, img->ncomp, W, H, (Out){0, 1, 0, img->limited, NULL}, dst, stride);
 }
 
+static Tables g_full;   // (full range: for nc_ycc_row_bgrx's rows, built once)
+static pthread_once_t g_full_once = PTHREAD_ONCE_INIT;
+static void build_full(void) { build_tables(&g_full, 0); }
+
+void nc_ycc_row_bgrx(uint8_t *px, size_t n) {
+    pthread_once(&g_full_once, build_full);
+    const Tables *t = &g_full;
+    for (size_t i = 0; i < n; i++, px += 4) {
+        int Y = t->y[px[0]], cb = px[1], cr = px[2];
+        px[0] = clamp255(Y + t->cb_b[cb]);
+        px[1] = clamp255(Y + (int)((t->cb_g[cb] + t->cr_g[cr]) >> SCALEBITS));
+        px[2] = clamp255(Y + t->cr_r[cr]);
+    }
+}
+
 void nc_jpeg_to_bgra(const nj_info *fi, uint8_t *const planes[4], const size_t pitch[4], int inverted, nc_cmyk_row cmyk,
                      uint8_t *dst, size_t stride) {
     Comp comps[4];

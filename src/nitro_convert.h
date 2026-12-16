@@ -22,6 +22,11 @@ extern "C" {
 // libjpeg-turbo's RGB output. Limited range (img->limited: WebP) is scaled to full, BT.601.
 void nc_yuv_to_rgb(const NvImage *img, const uint8_t *buf, uint8_t *dst, size_t stride);
 
+// n pixels of Y Cb Cr bytes (full range, as a JPEG's), 4 bytes a pixel -> B G R in place, the 4th
+// byte left as it is. The same integer arithmetic. For the decoders whose samples come as Y Cb Cr
+// without a JPEG around them (DICOM's YBR_FULL, a TIFF's lossless JPEG chunks).
+void nc_ycc_row_bgrx(uint8_t *px, size_t n);
+
 // A JPEG's planes from nj_decode_planes (its nj_info: any sampling, 1, 3 or 4 components) -> opaque
 // BGRA, 4 bytes per pixel, upsampled as above: gray, YCbCr, RGB (Adobe's transform 0, or the ids R G B), CMYK and
 // YCCK by cmyk (a row of C M Y K bytes, 255 full ink, to B G R A in place: nitro_cmyk's

@@ -9,7 +9,7 @@
 #include "nitrojpeg.h"   // JPEG compression: lossy
 #include "nitrodng.h"    // JPEG compression: lossless (ndng_ljpeg_*)
 #include "nitrojpx.h"    // JPEG 2000 compression (34712: a codestream a strip / tile)
-#include "nitro_convert.h"   // nc_jpeg_to_bgra
+#include "nitro_convert.h"   // nc_jpeg_to_bgra, nc_ycc_row_bgrx
 
 #include <pthread.h>
 #include <stdlib.h>
@@ -607,15 +607,13 @@ static void convert_row(const nt_info *in, const uint8_t *const *src, int P, con
 // ---------------------------------------------------------------------------
 // JPEG compression
 
-static uint8_t clamp8(int v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }
-
 // A chunk's decoded samples (8 bits; sw x sh pixels of nc components, one after the other) into dst at (x0, y0), at most
 // vw x vh of them: plane >= 0, that sample of a picture of planes (TIFF's PlanarConfiguration 2), else whole pixels.
 // Grey or RGB as the TIFF says, Y Cb Cr converted; an alpha sample into the 4th byte (applied after: jpeg_alpha).
 static void put_samples(const nt_info *in, int plane, const uint8_t *s, int nc, int sw, int sh, uint8_t *dst, size_t pitch, int x0,
                         int y0, int vw, int vh) {
-    int grey = in->photometric == 1;
-    for (int y = 0; y < MIN(vh, sh); y++)
+    int grey = in->photometric == 1, ycc = plane < 0 && in->photometric == 6;   // (Y Cb Cr, full range)
+    for (int y = 0; y < MIN(vh, sh); y++) {
         for (int x = 0; x < MIN(vw, sw); x++) {
             const uint8_t *p = s + ((size_t)y * sw + x) * nc;
             uint8_t *o = dst + pitch * (size_t)(y0 + y) + (size_t)(x0 + x) * 4;
@@ -626,15 +624,14 @@ static void put_samples(const nt_info *in, int plane, const uint8_t *s, int nc, 
             } else if (grey) {
                 o[0] = o[1] = o[2] = p[0];
                 o[3] = nc > 1 ? p[1] : 255;
+            } else if (ycc) {
+                o[0] = p[0], o[1] = p[1], o[2] = p[2], o[3] = nc > 3 ? p[3] : 255;   // (converted below)
             } else {
-                int r = p[0], g = p[1], b = p[2];
-                if (in->photometric == 6) {   // (Y Cb Cr, full range)
-                    double Y = r, cb = g - 128.0, cr = b - 128.0;
-                    r = (int)(Y + 1.402 * cr + 0.5), g = (int)(Y - 0.344136 * cb - 0.714136 * cr + 0.5), b = (int)(Y + 1.772 * cb + 0.5);
-                }
-                o[0] = clamp8(b), o[1] = clamp8(g), o[2] = clamp8(r), o[3] = nc > 3 ? p[3] : 255;
+                o[0] = p[2], o[1] = p[1], o[2] = p[0], o[3] = nc > 3 ? p[3] : 255;
             }
         }
+        if (ycc && vw > 0 && sw > 0) nc_ycc_row_bgrx(dst + pitch * (size_t)(y0 + y) + (size_t)x0 * 4, (size_t)MIN(vw, sw));
+    }
 }
 
 // One strip / tile's JPEG (c, n; the shared JPEGTables put in after its SOI) into B G R X at (x0, y0) of dst, at most
