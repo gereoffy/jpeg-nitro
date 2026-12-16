@@ -25,6 +25,11 @@ static int tag_int(const Tiff *t, uint32_t ifd, unsigned want) {   // a tag's fi
     return ival(t, tag(t, ifd, want), 0);
 }
 
+// The raw image's size is one nitrodng takes: 16 .. 65535 samples (at least min_w wide).
+static int raw_size_ok(const ndng_info *in, int min_w) {
+    return in->raw_w >= min_w && in->raw_h >= 16 && in->raw_w <= 65535 && in->raw_h <= 65535;
+}
+
 // A 2x2 Bayer pattern (CFAPattern, 0x828E: four colours, 0 red, 1 green, 2 blue; one red, two greens, one blue)
 // into cfa. -1 if the directory has none.
 static int cfa_read(const Tiff *t, uint32_t ifd, int cfa[4]) {
@@ -155,7 +160,7 @@ static int rw2_info(const uint8_t *data, size_t len, ndng_info *in) {
         return -1;
     in->raw_w = tag_int(&t, ifd0, 0x02);
     in->raw_h = tag_int(&t, ifd0, 0x03);
-    if (in->raw_w < 16 || in->raw_h < 16 || in->raw_w > 65535 || in->raw_h > 65535) return -1;
+    if (!raw_size_ok(in, 16)) return -1;
     int np = fmt == 6 ? (bps == 14 ? 11 : 14) : 128 / bps;   // formats 5 - 7: samples in a packet, rows of whole packets
     if (fmt >= 5 && fmt <= 7 && in->raw_w % np) return -1;
     if (fmt == 8 && pana8_check(&t, ifd0, in)) return -1;
@@ -244,7 +249,7 @@ static int arw_info(Tiff t, uint32_t ifd0, ndng_info *in) {
     uint64_t px = (uint64_t)in->raw_w * in->raw_h, bytes = tiff_u32(&t, sc, 0);
     int comp = tag_int(&t, sub, 0x103);
     in->sony_fmt = comp == 32767 && bytes == px ? 0 : comp == 1 && bytes == 2 * px ? 1 : comp == 32767 && bytes * 2 == px * 3 ? 2 : -1;
-    if (in->sony_fmt < 0 || in->raw_w < 64 || in->raw_h < 16 || in->raw_w > 65535 || in->raw_h > 65535 || in->raw_w % 32 ||
+    if (in->sony_fmt < 0 || !raw_size_ok(in, 64) || in->raw_w % 32 ||
         so.count != 1 || sc.count != 1 || (in->sony_fmt == 0 && knee.count != 4))
         return -1;
     in->raw_off = tiff_u32(&t, so, 0);   // (it may lie beyond a header: ndng_decode checks)
@@ -308,7 +313,7 @@ int ndng_read_info(const uint8_t *data, size_t len, ndng_info *info) {
     if (tag(&t, raw, 0x153).found && tiff_val(&t, tag(&t, raw, 0x153), 0) != 1) return -1;              // unsigned ints
     if (info->compression != 1 && info->compression != 7) return -1;
     if (info->compression == 1 && info->bps != 8 && info->bps != 16) return -1;
-    if (info->raw_w < 16 || info->raw_h < 16 || info->raw_w > 65535 || info->raw_h > 65535) return -1;
+    if (!raw_size_ok(info, 16)) return -1;
     // 2x2 CFA
     Entry dim = tag(&t, raw, 0x828D);
     if ((dim.found && (tiff_val(&t, dim, 0) != 2 || tiff_val(&t, dim, 1) != 2)) || cfa_read(&t, raw, info->cfa)) return -1;
