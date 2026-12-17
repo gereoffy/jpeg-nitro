@@ -35,6 +35,7 @@
 - `nitrodjvu.c/.h`: DjVu documents (the IFF container, JB2 masks, BZZ for the directory, the layers put together), written from the DjVu Reference
 - `nitroiw44.c/.h`: DjVu's wavelet pictures (IW44: a page's background and foreground layers) into YCbCr planes
 - `nitro_zp.h`: the Z'-coder, DjVu's arithmetic decoder (nitrodjvu, nitroiw44)
+- `nitro_mq.h`: the MQ coder's decoder, the arithmetic decoder of JPEG 2000 code-blocks and JBIG2 regions (nitrojpx, nitrojbig2)
 - `nitro_bilevel.h`: the bilevel bitmap nitrojbig2 and nitrodjvu build their pages of
 - `nitrotype.cpp/.h`: font files (TrueType, OpenType, collections, Type 1, WOFF, WOFF2, EOT, SVG fonts) as a specimen: sample lines and every glyph, FreeType's outlines drawn with plutovg
 - `nitro_ft.h`: a FreeType glyph's outline as a plutovg path, shared by nitropdf and nitrotype

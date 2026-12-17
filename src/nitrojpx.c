@@ -36,6 +36,7 @@
 #include "nitro_bytes.h"   // be16, be32
 #include "nitro_pixel.h"   // imin, imax, cdiv, nitro_mul255, nitro_clamp8
 #include "nitro_os.h"
+#include "nitro_mq.h"
 #include <limits.h>
 #include <math.h>
 #include <stdlib.h>
@@ -83,49 +84,6 @@ static unsigned bits(Bits *b, int n) {
     return v;
 }
 
-typedef struct { uint16_t qe; uint8_t nmps, nlps, sw; } Qe;
-static const Qe qe[47] = {
-    {0x5601,1,1,1},{0x3401,2,6,0},{0x1801,3,9,0},{0x0ac1,4,12,0},{0x0521,5,29,0},
-    {0x0221,38,33,0},{0x5601,7,6,1},{0x5401,8,14,0},{0x4801,9,14,0},{0x3801,10,14,0},
-    {0x3001,11,17,0},{0x2401,12,18,0},{0x1c01,13,20,0},{0x1601,29,21,0},{0x5601,15,14,1},
-    {0x5401,16,14,0},{0x5101,17,15,0},{0x4801,18,16,0},{0x3801,19,17,0},{0x3401,20,18,0},
-    {0x3001,21,19,0},{0x2801,22,19,0},{0x2401,23,20,0},{0x2201,24,21,0},{0x1c01,25,22,0},
-    {0x1801,26,23,0},{0x1601,27,24,0},{0x1401,28,25,0},{0x1201,29,26,0},{0x1101,30,27,0},
-    {0x0ac1,31,28,0},{0x09c1,32,29,0},{0x08a1,33,30,0},{0x0521,34,31,0},{0x0441,35,32,0},
-    {0x02a1,36,33,0},{0x0221,37,34,0},{0x0141,38,35,0},{0x0111,39,36,0},{0x0085,40,37,0},
-    {0x0049,41,38,0},{0x0025,42,39,0},{0x0015,43,40,0},{0x0009,44,41,0},{0x0005,45,42,0},
-    {0x0001,45,43,0},{0x5601,46,46,0}
-};
-typedef struct { const uint8_t *p; size_t n, at; uint32_t a, c; int ct; } Mq;
-static unsigned mqbyte(const Mq *m, size_t at) { return at < m->n ? m->p[at] : 255; }
-static void mq_bytein(Mq *m) {
-    unsigned next = mqbyte(m, m->at + 1);
-    if (mqbyte(m, m->at) == 255) {
-        if (next > 0x8f) { m->c += 0xff00; m->ct = 8; }
-        else { if (m->at < m->n) m->at++; m->c += next << 9; m->ct = 7; }
-    } else { if (m->at < m->n) m->at++; m->c += next << 8; m->ct = 8; }
-}
-static void mq_init(Mq *m, const uint8_t *p, size_t n) {
-    memset(m, 0, sizeof(*m)); m->p = p; m->n = n;
-    m->c = mqbyte(m, 0) << 16; mq_bytein(m); m->c <<= 7; m->ct -= 7; m->a = 0x8000;
-}
-static int mq_bit(Mq *m, uint8_t *cx) {
-    unsigned i = *cx >> 1, mps = *cx & 1, q = qe[i].qe;
-    int d;
-    m->a -= q;
-    if ((m->c >> 16) < q) {
-        if (m->a < q) { d = (int)mps; *cx = (uint8_t)(qe[i].nmps << 1 | mps); }
-        else { d = 1 - (int)mps; *cx = (uint8_t)(qe[i].nlps << 1 | (mps ^ qe[i].sw)); }
-        m->a = q;
-    } else {
-        m->c -= q << 16;
-        if (m->a & 0x8000) return (int)mps;
-        if (m->a < q) { d = 1 - (int)mps; *cx = (uint8_t)(qe[i].nlps << 1 | (mps ^ qe[i].sw)); }
-        else { d = (int)mps; *cx = (uint8_t)(qe[i].nmps << 1 | mps); }
-    }
-    do { if (!m->ct) mq_bytein(m); m->a <<= 1; m->c <<= 1; m->ct--; } while (!(m->a & 0x8000));
-    return d;
-}
 static void contexts(uint8_t cx[19]) { memset(cx, 0, 19); cx[0] = 4 << 1; cx[17] = 3 << 1; cx[18] = 46 << 1; }
 
 typedef struct { int low, value; } Node;
@@ -585,7 +543,7 @@ static int zcontext(const Coeff *c, int x, int y) {
 }
 static int sign_contrib(uint16_t s) { return s & SIG ? (s & NEG ? -1 : 1) : 0; }
 static int decision(Coeff *c, int cx) {
-    if (!c->raw) return mq_bit(&c->mq, c->cx + cx);
+    if (!c->raw) return mq_decode(&c->mq, c->cx + cx);
     Bits *b = &c->rb;
     if (!b->left) {
         b->left = b->byte == 255 ? 7 : 8;
@@ -608,7 +566,7 @@ static void significant(Coeff *c, int x, int y, int bp) {
         int flip = h < 0 || (!h && v < 0);
         if (flip) { h = -h; v = -v; }
         int cx = h ? (v < 0 ? 11 : v ? 13 : 12) : v ? 10 : 9;
-        s = mq_bit(&c->mq, c->cx + cx) ^ flip;
+        s = mq_decode(&c->mq, c->cx + cx) ^ flip;
     }
     c->state[k] |= (uint16_t)(SIG | (s ? NEG : 0));
     int stride = c->stride;
@@ -1198,7 +1156,7 @@ static int block_decode(Jpx *j, const Block *cb, const Band *b, const Coding *co
     for (const Segment *s = cb->first; s; s = s->next) {
         c.raw = (co->style & 1) && s->first >= 10 && s->first % 3 != 0;
         if (c.raw) c.rb = (Bits){s->data, s->data ? s->data + s->len : NULL, 0, 0, 0};
-        else mq_init(&c.mq, s->data, s->len);
+        else mq_init(&c.mq, s->data, s->data + s->len);
         for (int pass = s->first; pass < s->first + s->passes; pass++) {
             int type = pass % 3;   // 0 cleanup, 1 significance propagation, 2 refinement
             int bp = b->mb - cb->zbp - 1 - (pass + 2) / 3;
@@ -1210,8 +1168,8 @@ static int block_decode(Jpx *j, const Block *cb, const Band *b, const Coding *co
                     if ((c.state[k] & (SIG | VISIT)) || neighbours(&c, k, y)) { run = 0; break; }
                 }
                 if (run) {
-                    if (!mq_bit(&c.mq, c.cx + 17)) continue;
-                    int skip = mq_bit(&c.mq, c.cx + 18) << 1; skip |= mq_bit(&c.mq, c.cx + 18);
+                    if (!mq_decode(&c.mq, c.cx + 17)) continue;
+                    int skip = mq_decode(&c.mq, c.cx + 18) << 1; skip |= mq_decode(&c.mq, c.cx + 18);
                     start += skip; significant(&c, x, start++, bp);
                 }
                 for (int y = start; y < stop; y++) {
@@ -1235,7 +1193,7 @@ static int block_decode(Jpx *j, const Block *cb, const Band *b, const Coding *co
             if (type == 0) {
                 for (size_t i = 0; i < count; i++) c.state[i] &= (uint16_t)~VISIT;
                 if (co->style & 32) {
-                    unsigned v = 0; for (int i = 0; i < 4; i++) v = (v << 1) | mq_bit(&c.mq, c.cx + 18);
+                    unsigned v = 0; for (int i = 0; i < 4; i++) v = (v << 1) | mq_decode(&c.mq, c.cx + 18);
                     if (v != 10) goto write;
                 }
             }

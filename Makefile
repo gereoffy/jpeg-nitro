@@ -92,7 +92,7 @@ NITROHEVC  ?= 0
 LIB_SRC    := src/nitrojpeg.c src/nitropng.c src/nitropsd.c src/nitroheic.c src/nitrodng.c src/nitrowebp.c \
               src/nitrotiff.c src/nitrojpx.c src/nitrojxl.c src/nitrodicom.c src/nitropcx.c src/nitro_load.c src/nitro_convert.c $(if $(filter 1,$(NITROHEVC)),src/nitrohevc.c)
 LIB_HDR    := src/nitrojpeg.h src/nitropng.h src/nitropsd.h src/nitroheic.h src/nitrohevc.h src/nitrodng.h src/nitrowebp.h \
-              src/nitrotiff.h src/nitrojpx.h src/nitrojxl.h src/nitrodicom.h src/nitropcx.h src/nitroavif.h src/nitro_load.h src/nitro_convert.h src/nitro_os.h src/nitro_num.h src/heif.h src/tiff.h src/jpeg_markers.h src/packbits.h src/nitro_bytes.h src/nitro_pixel.h
+              src/nitrotiff.h src/nitrojpx.h src/nitrojxl.h src/nitrodicom.h src/nitropcx.h src/nitroavif.h src/nitro_load.h src/nitro_convert.h src/nitro_os.h src/nitro_num.h src/heif.h src/tiff.h src/jpeg_markers.h src/packbits.h src/nitro_bytes.h src/nitro_pixel.h src/nitro_mq.h
 LIB_AVIF    = $(if $(filter 1,$(DAV1D)),src/nitroavif.c)
 LIB_DEFS    = $(if $(filter 1,$(DAV1D)),$(DAV1D_DEFS))
 HEVC_DEFS  := $(if $(filter 1,$(NITROHEVC)),-DNV_NITROHEVC)
@@ -408,7 +408,7 @@ NITRO_SVG_CXX := src/nitrosvg.cpp src/nitrodxf.cpp src/nitrodwg.cpp src/nitromet
 NITRO_CDR_CXX := src/nitrocdr.cpp src/nitrodio.cpp src/nitroosm.cpp
 NITRO_DEPS := src/nitro_vector.c src/nitro_vector.h src/nitro_load.h src/nitro_os.h $(NITRO_SVG_CXX) $(NITRO_CDR_CXX) \
               src/nitrosvg.h src/nitrodxf.h src/nitrodwg.h src/nitrometa.h src/nitro_font.h src/nitro_draw.h src/nitrocdr.h src/nitrodio.h src/nitroosm.h third_party/drawio/nitrodio_stencils.h src/nitrotiff.h \
-              src/nitropdf.h src/nitroai.h src/nitro_cmyk.c src/nitro_cmyk.h src/nitro_cmyk_table.h src/nitrojbig2.c src/nitrojbig2.h src/nitrojpx.h src/nitrodjvu.c src/nitrodjvu.h src/nitro_bilevel.h src/nitroiw44.c src/nitroiw44.h src/nitro_zp.h \
+              src/nitropdf.h src/nitroai.h src/nitro_cmyk.c src/nitro_cmyk.h src/nitro_cmyk_table.h src/nitrojbig2.c src/nitrojbig2.h src/nitrojpx.h src/nitrodjvu.c src/nitrodjvu.h src/nitro_bilevel.h src/nitroiw44.c src/nitroiw44.h src/nitro_zp.h src/nitro_mq.h \
               src/nitrotype.h src/nitro_ft.h src/nitro_xmltag.h src/nitro_num.h src/nitro_bytes.h src/nitro_pixel.h
 # (zlib-ng's include/ for the librevenge-based parts, nitrodio and pdfparse3 too, where the system has no zlib.h:
 # Windows, the portable Linux build)
@@ -651,16 +651,16 @@ bench/pcxrobust: bench/pcxrobust.c src/nitropcx.c src/nitropcx.h src/nitro_os.h 
 	$(CC) $(ASAN) bench/pcxrobust.c src/nitropcx.c $(THREADLIBS) -o $@
 
 # JPEG 2000 / JPX robustness, including packet headers, tag trees and JP2 boxes
-bench/jpxrobust: bench/jpxrobust.c src/nitrojpx.c src/nitrojpx.h src/nitro_os.h src/nitro_bytes.h src/nitro_pixel.h
+bench/jpxrobust: bench/jpxrobust.c src/nitrojpx.c src/nitrojpx.h src/nitro_os.h src/nitro_bytes.h src/nitro_pixel.h src/nitro_mq.h
 	$(CC) $(ASAN) bench/jpxrobust.c src/nitrojpx.c $(THREADLIBS) -lm -o $@
 
 # Optional reference only; no OpenJPEG dependency in the library/viewers.
 OPENJPEG_CFLAGS ?= $(shell pkg-config --cflags libopenjp2 2>/dev/null)
 OPENJPEG_LIBS ?= $(shell pkg-config --libs libopenjp2 2>/dev/null)
-bench/jpxverify: bench/jpxverify.c src/nitrojpx.c src/nitrojpx.h src/nitro_os.h src/nitro_bytes.h src/nitro_pixel.h
+bench/jpxverify: bench/jpxverify.c src/nitrojpx.c src/nitrojpx.h src/nitro_os.h src/nitro_bytes.h src/nitro_pixel.h src/nitro_mq.h
 	$(CC) $(CFLAGS) $(OPENJPEG_CFLAGS) bench/jpxverify.c src/nitrojpx.c $(OPENJPEG_LIBS) $(THREADLIBS) -lm -o $@
 
-bench/jpxbench: bench/jpxbench.c src/nitrojpx.c src/nitrojpx.h src/nitro_os.h src/nitro_bytes.h src/nitro_pixel.h
+bench/jpxbench: bench/jpxbench.c src/nitrojpx.c src/nitrojpx.h src/nitro_os.h src/nitro_bytes.h src/nitro_pixel.h src/nitro_mq.h
 	$(CC) $(CFLAGS) bench/jpxbench.c src/nitrojpx.c $(THREADLIBS) -lm -o $@
 
 bench/psdverify: bench/psdverify.c build/libnitro.a
