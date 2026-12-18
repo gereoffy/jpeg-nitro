@@ -8,7 +8,8 @@
 #   - libcdr (LibreOffice's, with patches/libcdr/: our fixes not upstream yet) + librevenge (MPL-2.0),
 #     lcms2 (MIT) and the boost headers: CorelDRAW drawings in nitroview (sources only; the
 #     Makefile compiles them)
-#   - libvisio (our fork with fixes, github.com/gereoffy/libvisio, MPL-2.0) and libxml2 (MIT, its XML
+#   - libvisio (LibreOffice's, with patches/libvisio/: iconv instead of ICU and two of upstream's changes
+#     taken back, MPL-2.0) and libxml2 (MIT, its XML
 #     reader only, configured by patches/libxml2/): Visio drawings, through the same code
 #   - pdfparse3 (MIT, github.com/gereoffy/pdfparse3): its C++ object layer (pdfparse3.cpp, pdfcrypt.c),
 #     the PDF files' objects for nitropdf
@@ -39,7 +40,7 @@ LJT_VER=3.1.2
 NASM_VER=3.02   # (3.01+: Mach-O objects with their platform, see macho-min.asm below)
 LUNASVG_COMMIT=4c7ed7ad6520bf17c574a3ba6c1d1ce7888a7fc0   # 2026-11-20, github.com/gereoffy/lunasvg (and in packaging/flatpak/*.json, with its sha256)
 LIBCDR_COMMIT=a6b13cf12b4810b637ba75d186f106ca92d2eb07    # 2026-12-10, libcdr 0.1.11, github.com/LibreOffice/libcdr + patches/libcdr/ (and in packaging/flatpak/*.json, with its sha256)
-LIBVISIO_COMMIT=913a7fc3381f9579e79ea98c69c4ac33ee6067e9  # 2026-12-14, github.com/gereoffy/libvisio, upstream merged in (and in packaging/flatpak/*.json, with its sha256)
+LIBVISIO_COMMIT=6b72d92a145214895844e3fbbc898298735e17a9  # 2026-12-17, github.com/LibreOffice/libvisio + patches/libvisio/ (and in packaging/flatpak/*.json, with its sha256)
 PDFPARSE3_COMMIT=ba99ecda6fd36bf17dc16d35fcc640d2db7cab9e  # 2026-11-25, github.com/gereoffy/pdfparse3 (and in packaging/flatpak/*.json)
 LIBXML2_VER=2.15.4
 FREETYPE_VER=2.15.0   # (also in packaging/flatpak/*.json, with its sha256)
@@ -132,15 +133,21 @@ if [ ! -f librevenge/.stamp-$LIBREVENGE_STAMP ]; then
   mv librevenge-$LIBREVENGE_VER librevenge
   touch librevenge/.stamp-$LIBREVENGE_STAMP
 fi
-# Visio: libvisio from our fork (LibreOffice's libvisio with the fixes nitroview needs, ICU
-# replaced with iconv; one commit each: github.com/gereoffy/libvisio) and libxml2's sources + patches/libxml2.patch (the Makefile compiles its XML reader with
-# patches/libxml2/'s configuration: no configure run)
-if [ ! -f libvisio/.stamp-$LIBVISIO_COMMIT ]; then
+# Visio: LibreOffice's libvisio (it took the fixes nitroview needs from our fork,
+# github.com/gereoffy/libvisio, now archived) + patches/libvisio/ (one git format-patch file each,
+# applied in order; re-applied when they change): text through iconv instead of ICU, cropped
+# pictures as the whole picture with the shape's box as libvisio:clip-path (nitrocdr crops by it,
+# for any picture format; upstream gives fo:clip, bitmaps only), gradient stops in the file's order
+# (not libodfgen's). And libxml2's sources + patches/libxml2.patch (the Makefile compiles its XML
+# reader with patches/libxml2/'s configuration: no configure run)
+LIBVISIO_STAMP=$LIBVISIO_COMMIT-$(cat ../patches/libvisio/*.patch | cksum | cut -d' ' -f1)
+if [ ! -f libvisio/.stamp-$LIBVISIO_STAMP ]; then
   rm -rf libvisio libvisio-$LIBVISIO_COMMIT
-  curl -fsSL -o libvisio.tar.gz https://github.com/gereoffy/libvisio/archive/$LIBVISIO_COMMIT.tar.gz
+  curl -fsSL -o libvisio.tar.gz https://github.com/LibreOffice/libvisio/archive/$LIBVISIO_COMMIT.tar.gz
   tar xf libvisio.tar.gz && rm libvisio.tar.gz
+  (cd libvisio-$LIBVISIO_COMMIT && for p in ../../patches/libvisio/*.patch; do patch -p1 -s < "$p"; done)
   mv libvisio-$LIBVISIO_COMMIT libvisio
-  touch libvisio/.stamp-$LIBVISIO_COMMIT
+  touch libvisio/.stamp-$LIBVISIO_STAMP
 fi
 LIBXML2_STAMP=$LIBXML2_VER-$(cksum < ../patches/libxml2.patch | cut -d' ' -f1)
 if [ ! -f libxml2/.stamp-$LIBXML2_STAMP ]; then

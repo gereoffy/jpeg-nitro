@@ -69,7 +69,7 @@
 - `src/nitroview_sdl.c`: SDL3 + OpenGL
 - `Makefile`: every build (see [BUILDING.md](BUILDING.md))
 - `scripts/get-deps.sh`: downloads and builds the optional dependencies
-- `patches/`: the librevenge, libxml2 and libcdr fixes it applies (libcdr's: those not upstream yet), libxml2's configuration, libvisio's token tables
+- `patches/`: the librevenge, libxml2, libcdr and libvisio fixes it applies (libcdr's and libvisio's: those not upstream), libxml2's configuration, libvisio's token tables
 
 **The project**
 - `shell.nix`: a Nix shell with the build tools

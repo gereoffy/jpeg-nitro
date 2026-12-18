@@ -19,7 +19,7 @@ Also runs on Apple Silicon (M1 MacBook Air, see [below](#apple-silicon-m1)); the
 | **nitroavif** | AVIF (AV1 in HEIF: 8–12-bit, 4:2:0 – 4:4:4, gray, alpha, grids, crop / rotation / mirroring) | own HEIF parsing (shared with nitroheic), AV1 by [dav1d](https://code.videolan.org/videolan/dav1d); grid tiles decoded in parallel, our own parallel color conversion (chroma upsampled linearly) | 41 web AVIFs: **~10 ms** avg. (M1: 10.8 ms; Windows i5: 13 ms) | ImageIO ~32 ms (M1: 22 ms); WIC: only with a Store extension |
 | **nitrosvg** | SVG (without filters) | lunasvg parser + plutovg renderer, with font lookup in the system and user font folders | 38 MB SVG: **~0.53 s** | WebKit ~1.4 s, CoreSVG ~2.4 s |
 | **nitrocdr** | CorelDRAW 5 – X6 (CDR), CMX | [libcdr](https://github.com/LibreOffice/libcdr) with our many fixes (text styles, line spacing, clipping, bitmap transparency; taken upstream, the rest in `patches/libcdr/`) and a 2× faster librevenge; draws directly with plutovg | 17.7 MB all-vector CDR: **~1.8 s**, ~3× faster | original libcdr `cdr2xhtml` ~5.4 s (only converting to SVG) |
-| **nitrocdr** (Visio) | Visio VSD 5 – 2010, VSDX / VSDM, VDX, stencils and templates | our [libvisio fork](https://github.com/gereoffy/libvisio) (ICU replaced with iconv; libxml2's reader for the XML forms) through the same painter; the pictures decoded in parallel | network and rack diagrams: a few ms each; a 15 MB VSD with pictures: **~85 ms** | |
+| **nitrocdr** (Visio) | Visio VSD 5 – 2010, VSDX / VSDM, VDX, stencils and templates | [libvisio](https://github.com/LibreOffice/libvisio) with our fixes (upstream since December 2026; iconv instead of ICU and the rest in `patches/libvisio/`; libxml2's reader for the XML forms) through the same painter; the pictures decoded in parallel | network and rack diagrams: a few ms each; a 15 MB VSD with pictures: **~85 ms** | |
 | **nitrometa** | WMF (placeable or not), EMF | our own reader: the GDI records played into a display list of device-space paths (text as glyph outlines), drawn with plutovg | 521 WMFs and 34 EMFs: a few ms each, the largest (a 0.8 MB EMF of 35 000 records) 22 ms read + 43 ms drawn (600 px) | |
 | **nitrodxf** | AutoCAD DXF (ASCII, R12 – 2018) | our own reader: the model space and each layout flattened (blocks expanded) into a display list of float paths, drawn with plutovg | 7.5 MB floor plan: **~11 ms** read + **~6 ms** drawn (2000 px; 21 ms on one thread); 1.1 GB DXF: 2.9 + 1.5 s | ezdxf (Python) ~8.7 s |
 | **nitrodwg** | AutoCAD DWG R13 – R2018 (not R2007) | our own reader, as ACadSharp reads the format: the objects handed to nitrodxf as its DXF records | the same floor plan as a 1 MB DWG: **~14 ms** read + **~6 ms** drawn | LibreDWG `dwg2dxf` ~125 ms (only converting to DXF) |
@@ -512,8 +512,10 @@ Intel and Apple Silicon too (`make MIMALLOC=0`: the system malloc); 193 CDRs on 
 
 ### Visio
 
-**Visio** (nitrocdr with libvisio, from our fork [gereoffy/libvisio](https://github.com/gereoffy/libvisio),
-fixes one commit each): VSD 5 – 2010, VSDX / VSDM, VDX, stencils and templates, drawn by the
+**Visio** (nitrocdr with LibreOffice's libvisio, which took our fixes from our fork
+[gereoffy/libvisio](https://github.com/gereoffy/libvisio), now archived; `patches/libvisio/` adds
+iconv instead of ICU, cropped pictures by a clip path for any picture format and gradient stops in
+the file's order): VSD 5 – 2010, VSDX / VSDM, VDX, stencils and templates, drawn by the
 CorelDRAW painter. A stencil, or a document whose pages draw nothing, shows its masters, a page
 each. The pictures inside (bitmaps, TIFF, WMF / EMF, OLE objects' pictures; an AutoCAD drawing
 embedded as OLE is drawn by nitrodxf) are decoded once per content, in parallel. Not supported:

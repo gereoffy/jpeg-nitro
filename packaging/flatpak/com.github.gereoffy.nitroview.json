@@ -129,8 +129,17 @@
         },
         {
           "type": "archive",
-          "url": "https://github.com/gereoffy/libvisio/archive/913a7fc3381f9579e79ea98c69c4ac33ee6067e9.tar.gz",
-          "sha256": "006c2245f4658948272f9a76b8657fcc574c481e47159a04afdba579a1a8674e",
+          "url": "https://github.com/LibreOffice/libvisio/archive/6b72d92a145214895844e3fbbc898298735e17a9.tar.gz",
+          "sha256": "a98e5703b1caa09635e4887480f30166a8e19fc687134465b51d7790833a81a9",
+          "dest": "third_party/libvisio"
+        },
+        {
+          "type": "patch",
+          "paths": [
+            "../../patches/libvisio/0001-iconv-instead-of-icu.patch",
+            "../../patches/libvisio/0002-cropped-pictures-clip-path.patch",
+            "../../patches/libvisio/0003-revert-gradient-libodfgen-order.patch"
+          ],
           "dest": "third_party/libvisio"
         },
         {

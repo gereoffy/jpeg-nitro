@@ -1,0 +1,104 @@
+From 37806c571cd5e08ae74408230aabedda004cca4d Mon Sep 17 00:00:00 2001
+From: A'rpi <arpi.git@interoot.hu>
+Date: Fri, 18 Dec 2026 17:25:27 +0100
+Subject: [PATCH 2/3] Cropped pictures: the whole picture's frame and the
+ shape's box as libvisio:clip-path, not fo:clip
+
+Upstream's 1a4a30f gives a cropped bitmap a frame of only its visible part with fo:clip for the rest,
+and 5c931e5 drops libvisio:clip-path. nitroview draws a picture whole into its frame and crops it by
+the clip path: with the smaller frame the picture came out squeezed, and Visio's WMFs (no placeable
+header) and OLE objects get no fo:clip at all. Here the frame stays the whole picture and every
+cropped picture, whatever its format, gets the shape's box as its clip path, as before those two
+commits. getBitmapOriginalSize is left in place, unused.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/lib/VSDContentCollector.cpp | 68 ++++++++++++++-------------------
+ 1 file changed, 28 insertions(+), 40 deletions(-)
+
+diff --git a/src/lib/VSDContentCollector.cpp b/src/lib/VSDContentCollector.cpp
+index bb192cd..f4dc6c5 100644
+--- a/src/lib/VSDContentCollector.cpp
++++ b/src/lib/VSDContentCollector.cpp
+@@ -1464,46 +1464,12 @@ void libvisio::VSDContentCollector::_flushCurrentForeignData()
+ 
+   librevenge::RVNGPropertyList styleProps;
+ 
+-  // The frame, in the shape's coordinates (y up). A cropped bitmap's frame is the part of it inside
+-  // the shape, and fo:clip cuts the rest off, measured against the bitmap's original size.
+-  double frameLeft = m_foreignOffsetX;
+-  double frameBottom = m_foreignOffsetY;
+-  double frameWidth = m_foreignWidth;
+-  double frameHeight = m_foreignHeight;
+-  double originalWidth = 0.0;
+-  double originalHeight = 0.0;
+-  if (cropped && m_foreignWidth > eps && m_foreignHeight > eps && getBitmapOriginalSize(m_currentForeignData, originalWidth, originalHeight))
+-  {
+-    const double left = (std::max)(m_foreignOffsetX, 0.0);
+-    const double right = (std::min)(m_foreignOffsetX + m_foreignWidth, m_xform.width);
+-    const double bottom = (std::max)(m_foreignOffsetY, 0.0);
+-    const double top = (std::min)(m_foreignOffsetY + m_foreignHeight, m_xform.height);
+-    if (right - left > eps && top - bottom > eps)
+-    {
+-      // fo:clip: rect(top, right, bottom, left), the parts of the picture cut off at each side
+-      const double clips[4] =
+-      {
+-        (m_foreignOffsetY + m_foreignHeight - top) / m_foreignHeight * originalHeight,
+-        (m_foreignOffsetX + m_foreignWidth - right) / m_foreignWidth * originalWidth,
+-        (bottom - m_foreignOffsetY) / m_foreignHeight * originalHeight,
+-        (left - m_foreignOffsetX) / m_foreignWidth * originalWidth
+-      };
+-      librevenge::RVNGString clip("rect(");
+-      for (int i = 0; i < 4; ++i)
+-      {
+-        const std::unique_ptr<librevenge::RVNGProperty> length(librevenge::RVNGPropertyFactory::newInchProp(clips[i]));
+-        if (i)
+-          clip.append(", ");
+-        clip.append(length->getStr());
+-      }
+-      clip.append(")");
+-      styleProps.insert("fo:clip", clip);
+-      frameLeft = left;
+-      frameBottom = bottom;
+-      frameWidth = right - left;
+-      frameHeight = top - bottom;
+-    }
+-  }
++  // The frame, in the shape's coordinates (y up): the whole picture, also a cropped one, which
++  // shows only inside the shape by its clip path (below)
++  const double frameLeft = m_foreignOffsetX;
++  const double frameBottom = m_foreignOffsetY;
++  const double frameWidth = m_foreignWidth;
++  const double frameHeight = m_foreignHeight;
+ 
+   double xmiddle = frameLeft + frameWidth / 2.0;
+   double ymiddle = frameBottom + frameHeight / 2.0;
+@@ -1539,6 +1505,28 @@ void libvisio::VSDContentCollector::_flushCurrentForeignData()
+ 
+   _appendVisibleAndPrintable(m_currentForeignProps);
+ 
++  // A cropped picture shows only inside the shape, as in Visio: the shape's box as its clip path
++  // (libvisio:clip-path, in page coordinates), whatever the picture's format
++  if (cropped)
++  {
++    librevenge::RVNGPropertyListVector clip;
++    const double corners[4][2] = {{0.0, 0.0}, {m_xform.width, 0.0}, {m_xform.width, m_xform.height}, {0.0, m_xform.height}};
++    for (int i = 0; i < 4; ++i)
++    {
++      double x = corners[i][0], y = corners[i][1];
++      transformPoint(x, y);
++      librevenge::RVNGPropertyList node;
++      node.insert("librevenge:path-action", i ? "L" : "M");
++      node.insert("svg:x", m_scale * x);
++      node.insert("svg:y", m_scale * y);
++      clip.append(node);
++    }
++    librevenge::RVNGPropertyList close;
++    close.insert("librevenge:path-action", "Z");
++    clip.append(close);
++    m_currentForeignProps.insert("libvisio:clip-path", clip);
++  }
++
+   if (m_currentForeignData.size() && m_currentForeignProps["librevenge:mime-type"] && m_foreignWidth != 0.0 && m_foreignHeight != 0.0)
+   {
+     m_shapeOutputDrawing->addStyle(styleProps);

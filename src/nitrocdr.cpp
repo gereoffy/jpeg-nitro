@@ -598,7 +598,7 @@ public:
         it.mirrorY = p["draw:mirror-vertical"] && p["draw:mirror-vertical"]->getInt();
         float cx = it.x + it.w / 2, cy = it.y + it.h / 2;
         rotatedBox(it, cx, cy, it.x, it.y, it.x + it.w, it.y + it.h, it.rotate);
-        // the bitmap's outline (libcdr:clip-path; libvisio:clip-path, patches/libvisio.patch: a cropped
+        // the bitmap's outline (libcdr:clip-path; libvisio:clip-path, patches/libvisio/0002: a cropped
         // picture's shape): it shows only inside (cropped bitmaps, the pattern tiles of imported PDF
         // plans); the clip, in page coordinates, goes in it.path
         const RVNGPropertyListVector *clip = p.child("libcdr:clip-path");
